@@ -1,0 +1,223 @@
+"""Minimal UCI front end.
+
+The search runs on a worker thread so the command loop stays responsive:
+``stop`` sets an event the search checks every few thousand nodes. All
+protocol output is flushed explicitly -- GUIs read pipes, not terminals,
+so buffering would look like a hang.
+
+Supported commands (the standard set plus debug extras):
+    uci, isready, ucinewgame, position [startpos|fen ...] [moves ...],
+    go [depth N] [movetime MS] [wtime/btime/winc/binc ...], stop, quit,
+    d (print board), perft N
+"""
+
+import sys
+import threading
+
+from .board import Board
+from .core import WHITE, BLACK, parse_square
+from .movegen import generate_legal_moves
+from .perft import perft
+from .search import search, score_to_uci
+
+ENGINE_NAME = "ChessCoach"
+ENGINE_VERSION = "0.1"
+ENGINE_AUTHOR = "MIRA_HUB"
+
+
+def parse_move(board, text):
+    """Translate a UCI move like 'e2e4' or 'e7e8q' into a Move, or None."""
+    if len(text) < 4:
+        return None
+    if text[0] not in "abcdefgh" or text[1] not in "12345678":
+        return None
+    if text[2] not in "abcdefgh" or text[3] not in "12345678":
+        return None
+    promo = text[4].upper() if len(text) > 4 else None
+    if promo is not None and promo not in "QRBN":
+        return None
+    from_sq = parse_square(text[:2])
+    to_sq = parse_square(text[2:4])
+    for move in generate_legal_moves(board):
+        if move.from_sq == from_sq and move.to_sq == to_sq and move.promo == promo:
+            return move
+    return None
+
+
+class Uci:
+    def __init__(self):
+        self.board = Board()
+        self.stop_event = threading.Event()
+        self.search_thread = None
+        self._send_lock = threading.Lock()
+
+    # -- output --------------------------------------------------------
+
+    def send(self, text):
+        # The search thread and the command loop both write to stdout;
+        # the lock keeps every protocol line intact.
+        with self._send_lock:
+            print(text, flush=True)
+
+    # -- lifecycle -----------------------------------------------------
+
+    def wait_for_search(self):
+        if self.search_thread is not None:
+            self.search_thread.join()
+            self.search_thread = None
+
+    def run(self):
+        running = True
+        while running:
+            line = sys.stdin.readline()
+            if not line:
+                break
+            tokens = line.strip().split()
+            if not tokens:
+                continue
+            command = tokens[0]
+
+            # A GUI can send anything; one bad line must not kill the
+            # engine (the UCI spec says to ignore what we don't know).
+            try:
+                if command == "uci":
+                    self.send(f"id name {ENGINE_NAME} {ENGINE_VERSION}")
+                    self.send(f"id author {ENGINE_AUTHOR}")
+                    self.send("uciok")
+                elif command == "isready":
+                    self.send("readyok")
+                elif command == "ucinewgame":
+                    self.stop_event.set()
+                    self.wait_for_search()
+                    self.board = Board()
+                elif command == "position":
+                    self.cmd_position(tokens)
+                elif command == "go":
+                    self.cmd_go(tokens)
+                elif command == "stop":
+                    self.stop_event.set()
+                    self.wait_for_search()
+                elif command == "d":
+                    self.wait_for_search()
+                    print(self.board, flush=True)
+                elif command == "perft":
+                    self.wait_for_search()
+                    depth = int(tokens[1]) if len(tokens) > 1 else 3
+                    self.send(str(perft(self.board, depth)))
+                elif command == "quit":
+                    running = False
+                # Unknown commands are ignored, as the spec requires.
+            except (ValueError, IndexError) as error:
+                self.send(f"info string invalid command: {error}")
+
+        # stdin closed or quit: never leave a search thread behind, or
+        # it gets killed mid-write at interpreter shutdown.
+        self.stop_event.set()
+        self.wait_for_search()
+
+    # -- commands ------------------------------------------------------
+
+    def cmd_position(self, tokens):
+        self.stop_event.set()
+        self.wait_for_search()
+
+        i = 1
+        if i < len(tokens) and tokens[i] == "startpos":
+            self.board = Board()
+            i += 1
+        elif i < len(tokens) and tokens[i] == "fen":
+            i += 1
+            fen_parts = []
+            while i < len(tokens) and tokens[i] != "moves":
+                fen_parts.append(tokens[i])
+                i += 1
+            self.board = Board(" ".join(fen_parts))
+
+        if i < len(tokens) and tokens[i] == "moves":
+            i += 1
+            while i < len(tokens):
+                move = parse_move(self.board, tokens[i])
+                if move is None:
+                    break  # illegal move: ignore it and the rest
+                self.board.make_move(move)
+                i += 1
+
+    def cmd_go(self, tokens):
+        depth = None
+        movetime = None
+        wtime = btime = None
+        winc = binc = 0
+        infinite = False
+
+        i = 1
+        while i < len(tokens):
+            option = tokens[i]
+            if option == "depth":
+                depth = int(tokens[i + 1])
+                i += 2
+            elif option == "movetime":
+                movetime = int(tokens[i + 1]) / 1000.0
+                i += 2
+            elif option == "wtime":
+                wtime = int(tokens[i + 1])
+                i += 2
+            elif option == "btime":
+                btime = int(tokens[i + 1])
+                i += 2
+            elif option == "winc":
+                winc = int(tokens[i + 1])
+                i += 2
+            elif option == "binc":
+                binc = int(tokens[i + 1])
+                i += 2
+            elif option == "infinite":
+                infinite = True
+                i += 1
+            else:
+                i += 1
+
+        # Very simple clock allocation: spend about a thirtieth of the
+        # remaining time plus the increment, never more than half of it.
+        if movetime is None and wtime is not None:
+            remaining = wtime if self.board.side_to_move == WHITE else btime
+            increment = winc if self.board.side_to_move == WHITE else binc
+            if remaining is not None:
+                budget_ms = max(50, min(remaining // 2, remaining // 30 + increment))
+                movetime = budget_ms / 1000.0
+
+        if depth is None:
+            depth = 64 if (movetime is not None or infinite) else 4
+
+        self.start_search(depth, movetime)
+
+    def start_search(self, depth, movetime):
+        # A new go implicitly stops the previous search. Set the stop flag
+        # BEFORE joining, or an infinite search would block this thread
+        # (and the command loop that could send 'stop') forever.
+        self.stop_event.set()
+        self.wait_for_search()
+        self.stop_event = threading.Event()
+
+        def run():
+            result = search(
+                self.board,
+                max_depth=depth,
+                time_limit=movetime,
+                stop_event=self.stop_event,
+                info=lambda i: self.send(
+                    f"info depth {i.depth} score {score_to_uci(i.score)} "
+                    f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "
+                    f"time {int(i.time * 1000)} pv {i.best_move}"),
+            )
+            if result.best_move is not None:
+                self.send(f"bestmove {result.best_move}")
+            else:
+                # 0000 is the UCI null move, used when no move exists.
+                self.send("bestmove 0000")
+
+        self.search_thread = threading.Thread(target=run, daemon=True)
+        self.search_thread.start()
+
+
+def uci_loop():
+    Uci().run()

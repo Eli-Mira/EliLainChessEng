@@ -1,0 +1,84 @@
+# Chess Coach
+
+A real-time desktop chess coach: a from-scratch chess engine plus a screen
+reader, a click-through overlay and a voice coach.
+
+## Roadmap
+
+| Phase | Module | Status |
+|-------|--------|--------|
+| 1 | `engine/`: board, legal move generation, perft, alpha-beta search | done |
+| 2 | UCI loop so any GUI (Arena, Cute Chess, En Croissant) can drive the engine | done |
+| 3 | `coach/screen_reader/`: screenshot a board region, recognise pieces, emit FEN | done (pure stdlib) |
+| 4 | `coach/overlay/`: always-on-top click-through window drawing arrows | done (tkinter, Windows-first) |
+| 5 | `coach/voice/`: coaching tip + TTS | done (templates; optional LLM/TTS) |
+
+The engine is deliberately dependency-free (standard library only) so every
+layer stays visible while learning. Optional extras (`mss` for capture,
+`pyttsx3` for speech, a chat model for phrasing) are imported lazily and the
+pipeline degrades gracefully without them.
+
+## Layout
+
+```
+chess-coach/
+├── engine/
+│   ├── core.py          # board geometry (0x88), piece encoding, Move
+│   ├── attacks.py       # "is square X attacked by colour Y?"
+│   ├── board.py         # position state, FEN in/out, make/unmake
+│   ├── movegen.py       # pseudo-legal generation + legality filter
+│   ├── perft.py         # move-generator oracle
+│   ├── eval.py          # material + piece-square tables
+│   ├── search.py        # negamax alpha-beta, quiescence, MVV-LVA, ID
+│   └── uci.py           # UCI protocol loop
+├── coach/
+│   ├── screen_reader/   # image -> FEN (PNG codec, locate, templates, recognize)
+│   ├── overlay/         # click-through arrow overlay
+│   ├── voice/           # coaching tips + TTS
+│   └── app.py           # one coaching cycle wired together
+├── tests/
+├── main.py
+└── README.md
+```
+
+## Run
+
+```bash
+# Engine
+python3 main.py perft 4                    # move-generator oracle
+python3 main.py search 4                   # alpha-beta from the start position
+python3 main.py uci                        # talk UCI to any chess GUI
+
+# Coach (screenshot -> FEN -> best move -> arrow + tip)
+python3 main.py coach --image board.png --templates pieces/ \
+                      --depth 3 --side w --castling KQkq
+
+# Tests
+python3 -m unittest discover -s tests
+PERFT_DEEP=1 python3 -m unittest discover -s tests   # deep perft too
+```
+
+## Board representation
+
+0x88 mailbox: a 16x8 grid where only the first 8 files of each rank are
+real. Off-board detection is a single bit test (`sq & 0x88`), which keeps
+the move generator short and readable. Everything is pure Python for now;
+bitboards or a compiled hot path can replace the internals behind the same
+interface if latency ever demands it.
+
+## Screen reader notes
+
+- Templates are PNGs named `wP.png` ... `bK.png` (side + piece letter),
+  either transparent or on a uniform background. Any piece set works, the
+  glyph mask is resampled to a shared 12x12 occupancy grid.
+- Castling rights and en passant cannot be seen on a board image, so they
+  are parameters; the app tracks them from the move history.
+- Board orientation (white or black at the bottom) is a toggle: the
+  checkerboard is 180-degree symmetric, so it cannot be derived from
+  square colours alone.
+
+## Overlay notes
+
+The tkinter overlay is click-through on Windows (`WS_EX_LAYERED |
+WS_EX_TRANSPARENT`) and draws arrows with the engine's suggestion. Without
+a display (servers, tests) a `HeadlessOverlay` records the arrows instead.
