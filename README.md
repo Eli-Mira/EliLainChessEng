@@ -1,4 +1,4 @@
-# Chess Coach
+# EliLainChessEng
 
 A real-time desktop chess coach: a from-scratch chess engine plus a screen
 reader, a click-through overlay and a voice coach.
@@ -57,6 +57,17 @@ python3 main.py coach --image board.png --templates pieces/ \
 python3 -m unittest discover -s tests
 PERFT_DEEP=1 python3 -m unittest discover -s tests   # deep perft too
 ```
+
+## Build the exe (Windows)
+
+`build_exe.cmd` packages the engine with PyInstaller into a single file,
+`dist/EliLainChessEng.exe`, and copies it to the Desktop. Updating is a
+refresh, not a re-download: `git pull` (or edit files), then run
+`build_exe.cmd` again.
+
+Launched with no arguments the exe speaks UCI (ready for Arena, Cute
+Chess, En Croissant); with arguments it behaves like `main.py`
+(`perft`, `search`, `coach`, ...).
 
 ## Board representation
 
