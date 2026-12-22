@@ -35,6 +35,7 @@ chess-coach/
 │   ├── screen_reader/   # image -> FEN (PNG codec, locate, templates, recognize)
 │   ├── overlay/         # click-through arrow overlay
 │   ├── voice/           # coaching tips + TTS
+│   ├── live.py          # live loop: frames -> played move -> feedback + journal
 │   └── app.py           # one coaching cycle wired together
 ├── tests/
 ├── main.py
