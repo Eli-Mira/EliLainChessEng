@@ -40,13 +40,16 @@ def shape_mask(kind, u, v):
     return False
 
 
-def draw_glyph(image, x0, y0, size, kind, color):
-    for dy in range(size):
-        v = (dy + 0.5) / size
-        for dx in range(size):
-            u = (dx + 0.5) / size
+def draw_glyph(image, x0, y0, size, kind, color, margin=0):
+    inner = size - 2 * margin
+    if inner <= 0:
+        return
+    for dy in range(inner):
+        v = (dy + 0.5) / inner
+        for dx in range(inner):
+            u = (dx + 0.5) / inner
             if shape_mask(kind, u, v):
-                image.set(x0 + dx, y0 + dy, color)
+                image.set(x0 + margin + dx, y0 + margin + dy, color)
 
 
 def render_template(kind, color, size=64, background=TEMPLATE_BG):
@@ -64,7 +67,10 @@ def save_template_set(directory):
         save_png(render_template(kind, (20, 20, 20)), directory / f"b{kind}.png")
 
 
-def render_board(board, cell=40, margin=20, flipped=False):
+def render_board(board, cell=40, margin=20, flipped=False,
+                 light_color=LIGHT, dark_color=DARK,
+                 white_piece=(255, 255, 255), black_piece=(17, 17, 17),
+                 glyph_margin=0):
     size = cell * 8
     image = Image(size + 2 * margin, size + 2 * margin)
     image.fill(SURROUND)
@@ -72,17 +78,17 @@ def render_board(board, cell=40, margin=20, flipped=False):
     for rank in range(8):
         for file in range(8):
             piece = board.squares[make_square(file, rank)]
-            light = (file + rank) % 2 == 1
+            is_light = (file + rank) % 2 == 1
             col = 7 - file if flipped else file
             row = rank if flipped else 7 - rank
             x0 = margin + col * cell
             y0 = margin + row * cell
-            square_color = LIGHT if light else DARK
+            square_color = light_color if is_light else dark_color
             for y in range(y0, y0 + cell):
                 for x in range(x0, x0 + cell):
                     image.set(x, y, square_color)
             if piece is not None:
-                color = (255, 255, 255) if piece.isupper() else (17, 17, 17)
-                draw_glyph(image, x0, y0, cell, piece.upper(), color)
+                color = white_piece if piece.isupper() else black_piece
+                draw_glyph(image, x0, y0, cell, piece.upper(), color, glyph_margin)
 
     return image

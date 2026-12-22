@@ -89,6 +89,23 @@ interface if latency ever demands it.
   checkerboard is 180-degree symmetric, so it cannot be derived from
   square colours alone.
 
+### Calibrating for your GUI and themes (e.g. chess.com)
+
+Template matching is only as accurate as its templates, so calibrate once
+per theme you use, from your own screen:
+
+1. Open a game in the GUI with that theme, showing a known position (the
+   start position is easiest:
+   `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`).
+2. Screenshot the board region and save it as PNG (`shot.png`).
+3. Run `python3 main.py calibrate --image shot.png --fen "<FEN>" --theme chesscom-neo --out pieces/`
+4. Repeat for every theme or piece set you play with.
+5. `coach`, `live` and `recognize` then auto-detect which calibrated theme
+   a board is displayed in.
+
+Piece art belongs to its maker: keep extracted templates local and don't
+redistribute them.
+
 ## Overlay notes
 
 The tkinter overlay is click-through on Windows (`WS_EX_LAYERED |

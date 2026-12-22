@@ -23,6 +23,11 @@ usage:
   python3 main.py uci
   python3 main.py coach --image <board.png> --templates <pieces_dir>
                        [--depth N] [--flipped] [--side w|b] [--castling KQkq] [--speak]
+  python3 main.py live --region <x,y,w,h> --templates <pieces_dir>
+                       [--interval SEC] [--depth N] [--flipped] [--castling KQkq]
+                       [--speak] [--journal FILE]
+  python3 main.py calibrate --image <board.png> --fen "<FEN>"
+                       [--theme NAME] [--out pieces] [--bbox x0,y0,x1,y1] [--flipped]
 """
 
 
@@ -69,6 +74,12 @@ def main(argv):
 
     if command == "coach":
         return coach_command(argv[2:])
+
+    if command == "live":
+        return live_command(argv[2:])
+
+    if command == "calibrate":
+        return calibrate_command(argv[2:])
 
     if command == "uci":
         from engine.uci import uci_loop
@@ -138,6 +149,132 @@ def coach_command(argv):
     for arrow in overlay.arrows:
         print(f"arrow:     {arrow.from_sq} -> {arrow.to_sq}")
     print(f"tip:       {coaching.tip}")
+    return 0
+
+
+def live_command(argv):
+    options = {
+        "region": None, "templates": None, "depth": 2, "flipped": False,
+        "castling": "-", "interval": 1.0, "speak": False,
+        "journal": "live_journal.jsonl",
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--flipped", "--speak"):
+            options[arg[2:]] = True
+            i += 1
+        elif arg in ("--region", "--templates", "--depth", "--castling",
+                     "--interval", "--journal"):
+            if i + 1 >= len(argv):
+                print(f"{arg} needs a value")
+                return 1
+            value = argv[i + 1]
+            try:
+                if arg == "--depth":
+                    value = int(value)
+                elif arg == "--interval":
+                    value = float(value)
+            except ValueError:
+                print(f"{arg} needs a number, got {value!r}")
+                return 1
+            options[arg[2:]] = value
+            i += 2
+        else:
+            print(f"unknown option {arg}")
+            return 1
+
+    if not options["region"] or not options["templates"]:
+        print("live needs --region x,y,width,height and --templates <pieces_dir>")
+        return 1
+
+    try:
+        x, y, w, h = (int(part) for part in options["region"].split(","))
+    except ValueError:
+        print("--region must look like x,y,width,height")
+        return 1
+
+    import time
+
+    from coach.live import LiveCoach, run_live
+    from coach.screen_reader.capture import capture_region
+    from coach.screen_reader.templates import load_templates
+    from coach.voice.tts import speak
+
+    coach = LiveCoach(
+        load_templates(options["templates"]),
+        flipped=options["flipped"],
+        castling=options["castling"],
+        depth=options["depth"],
+    )
+
+    def next_frame():
+        time.sleep(options["interval"])
+        return capture_region(x, y, w, h)
+
+    print(f"Watching {w}x{h} at ({x}, {y}) -- Ctrl+C to stop.", flush=True)
+    try:
+        run_live(next_frame, coach,
+                 speaker=speak if options["speak"] else None,
+                 on_result=lambda result: print(result.tip, flush=True))
+    except KeyboardInterrupt:
+        pass
+    except RuntimeError as error:  # capture unavailable (no mss/Pillow)
+        print(error)
+        return 1
+    finally:
+        coach.save_journal(options["journal"])
+        print(f"Journal: {options['journal']} ({len(coach.journal)} mistakes)")
+    return 0
+
+
+def calibrate_command(argv):
+    options = {
+        "image": None, "fen": None, "theme": "default",
+        "out": "pieces", "bbox": None, "flipped": False,
+    }
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--flipped":
+            options["flipped"] = True
+            i += 1
+        elif arg in ("--image", "--fen", "--theme", "--out", "--bbox"):
+            if i + 1 >= len(argv):
+                print(f"{arg} needs a value")
+                return 1
+            options[arg[2:]] = argv[i + 1]
+            i += 2
+        else:
+            print(f"unknown option {arg}")
+            return 1
+
+    if not options["image"] or not options["fen"]:
+        print('calibrate needs --image <board.png> and --fen "<FEN>" (quoted)')
+        return 1
+
+    bbox = None
+    if options["bbox"]:
+        try:
+            bbox = tuple(int(part) for part in options["bbox"].split(","))
+        except ValueError:
+            print("--bbox must look like x0,y0,x1,y1")
+            return 1
+
+    from coach.screen_reader.calibrate import calibrate
+    from coach.screen_reader.image import load_png
+
+    try:
+        saved = calibrate(load_png(options["image"]), options["fen"],
+                          options["out"], theme=options["theme"],
+                          bbox=bbox, flipped=options["flipped"])
+    except ValueError as error:
+        print(error)
+        return 1
+
+    print(f"saved {sum(saved.values())} templates into {options['out']}/{options['theme']}")
+    for code, count in sorted(saved.items()):
+        print(f"  {code}: {count}")
     return 0
 
 
