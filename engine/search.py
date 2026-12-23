@@ -1,33 +1,44 @@
-"""Negamax alpha-beta search with quiescence.
+"""Negamax alpha-beta search with quiescence, TT and pruning.
 
-Design notes
-- Negamax: one routine serves both sides; the score is always from the
-  side to move's perspective, so the parent simply negates the child.
-- Alpha-beta: a branch is cut as soon as it cannot improve on a score
-  already proven elsewhere in the tree.
-- Quiescence: at depth 0 only captures and promotions keep being
-  searched, so a leaf is not scored in the middle of an exchange (the
-  horizon effect).
-- MVV-LVA ordering: most valuable victim, least valuable attacker
-  first. Good captures raise alpha early, which makes alpha-beta prune
-  far more.
-- Iterative deepening: search depth 1, 2, 3... and keep the last fully
-  completed result. The previous best move is searched first, and a time
-  limit can stop between iterations without losing a usable move.
+Techniques, in rough order of how much each adds here
+- Transposition table: the same position often arrives through many
+  move orders; a Zobrist-keyed cache reuses the exact (depth, score)
+  result and supplies a best move for ordering.
+- Move ordering: TT move first, then MVV-LVA captures, then killer
+  moves (quiet moves that caused a cutoff at this ply), then history
+  scores (how often a quiet move caused a cutoff anywhere).
+- PVS (principal variation search): the first move gets a full window;
+  later moves are proved with a zero-window probe and re-searched only
+  when they improve alpha.
+- Null-move pruning: if passing the turn still fails high against a
+  reduced search, the position is good enough to cut. Skipped in check
+  and when only pawns remain (zugzwang territory).
+- LMR (late move reductions): quiet moves late in the list are searched
+  one ply shallower and re-searched fully only if they raise alpha.
+- Quiescence: at depth 0 keep searching captures and promotions (or
+  every evasion when in check), so leaves are not scored mid-exchange.
+- Iterative deepening: keep the last completed depth; a time limit can
+  stop between iterations with a usable move in hand.
+
+Known simplification: TT entries are shared across halfmove clocks, so
+fifty-move-rule scores can be slightly off in rare positions.
 """
 
 import time
 from typing import NamedTuple
 
 from .core import (
-    WHITE, PAWN, CAPTURE, EN_PASSANT, PROMOTION, Move,
+    PAWN, KNIGHT, BISHOP, ROOK, QUEEN, BOARD_SQUARES, CAPTURE,
+    EN_PASSANT, PROMOTION, Move, piece_color,
 )
 from .eval import evaluate, material_value
 from .movegen import generate_legal_moves
+from .tt import TranspositionTable
 
 INF = 1_000_000
 MATE = 100_000
 MATE_THRESHOLD = MATE - 1000  # scores beyond this are forced mates
+MAX_PLY = 128
 
 
 class SearchInfo(NamedTuple):
@@ -59,12 +70,41 @@ def score_to_uci(score):
     return f"cp {score}"
 
 
+def _to_tt(score, ply):
+    """Normalize a mate score for storage.
+
+    Search scores are root-relative (they include the ply at which the
+    mate happens); TT values must be position-relative so the same entry
+    is correct at any ply.
+    """
+    if score >= MATE_THRESHOLD:
+        return score + ply
+    if score <= -MATE_THRESHOLD:
+        return score - ply
+    return score
+
+
+def _from_tt(score, ply):
+    if score >= MATE_THRESHOLD:
+        return score - ply
+    if score <= -MATE_THRESHOLD:
+        return score + ply
+    return score
+
+
 class _Search:
-    def __init__(self, board, stop_event=None, deadline=None):
+    def __init__(self, board, stop_event=None, deadline=None, tt=None):
         self.board = board
         self.nodes = 0
         self.stop_event = stop_event
         self.deadline = deadline
+        self.tt = tt if tt is not None else TranspositionTable()
+        # Killers are indexed by ply; history is global, keyed by
+        # (side, from, to).
+        self.killers = [[None, None] for _ in range(MAX_PLY)]
+        self.history = {}
+
+    # -- infrastructure ------------------------------------------------
 
     def check_stop(self):
         self.nodes += 1
@@ -76,23 +116,53 @@ class _Search:
         if self.deadline is not None and time.monotonic() >= self.deadline:
             raise _SearchStopped
 
-    def order_moves(self, moves):
+    def order_moves(self, moves, ply=None, tt_move=None):
         board = self.board
         squares = board.squares
+        killers = self.killers[ply] if ply is not None else (None, None)
 
         def score(move):
+            if move == tt_move:
+                return -1_000_000
             value = 0
-            if move.flags & (CAPTURE | PROMOTION):
-                victim = squares[move.to_sq]
-                if move.flags & EN_PASSANT:
-                    victim = PAWN
-                if victim is not None:
-                    value = 10 * material_value(victim) - material_value(squares[move.from_sq])
-                if move.promo:
-                    value += 900  # promotion is nearly always forcing
-            return -value  # sorted() ascending -> highest value first
+            victim = squares[move.to_sq]
+            if move.flags & EN_PASSANT:
+                victim = PAWN
+            if victim is not None:
+                value = 10 * material_value(victim) - material_value(squares[move.from_sq])
+            if move.promo:
+                value += 900
+            elif move == killers[0]:
+                value += 800
+            elif move == killers[1]:
+                value += 700
+            else:
+                value += min(self.history.get((move.from_sq, move.to_sq), 0), 600)
+            return -value
 
         return sorted(moves, key=score)
+
+    @staticmethod
+    def _has_non_pawn_material(board, color):
+        for sq in BOARD_SQUARES:
+            piece = board.squares[sq]
+            if (piece is not None and piece_color(piece) == color
+                    and piece.upper() in (KNIGHT, BISHOP, ROOK, QUEEN)):
+                return True
+        return False
+
+    def _remember_cutoff(self, move, depth, ply):
+        """Update killer and history heuristics after a quiet cutoff."""
+        if move.flags & (CAPTURE | PROMOTION) or ply >= MAX_PLY:
+            return
+        killers = self.killers[ply]
+        if move != killers[0]:
+            killers[1] = killers[0]
+            killers[0] = move
+        key = (move.from_sq, move.to_sq)
+        self.history[key] = self.history.get(key, 0) + depth * depth
+
+    # -- quiescence ----------------------------------------------------
 
     def quiescence(self, alpha, beta, ply):
         self.check_stop()
@@ -125,35 +195,99 @@ class _Search:
 
         return alpha
 
-    def negamax(self, depth, alpha, beta, ply):
+    # -- main search ---------------------------------------------------
+
+    def negamax(self, depth, alpha, beta, ply, allow_null=True):
         self.check_stop()
+        board = self.board
 
         if depth <= 0:
             return self.quiescence(alpha, beta, ply)
 
-        board = self.board
         if board.halfmove >= 100 and not board.in_check(board.side_to_move):
             return 0  # fifty-move rule (a mate on the 100th halfmove still counts)
+
+        alpha_orig = alpha
+        key = board.hash
+        entry = self.tt.probe(key)
+        tt_move = None
+        if entry is not None:
+            tt_move = entry.move
+            if entry.depth >= depth:
+                score = _from_tt(entry.score, ply)
+                if entry.flag == TranspositionTable.EXACT:
+                    return score
+                if entry.flag == TranspositionTable.LOWER and score >= beta:
+                    return score
+                if entry.flag == TranspositionTable.UPPER and score <= alpha:
+                    return score
+
+        in_check = board.in_check(board.side_to_move)
+
+        # Null-move pruning: passing the turn is a free tempo loss, so if
+        # the opponent cannot reach beta even after we pass, the real
+        # position must fail high too. Not allowed in check, and not in
+        # pawn-only endgames where zugzwang makes "passing" misleading.
+        if (allow_null and not in_check and depth >= 3
+                and self._has_non_pawn_material(board, board.side_to_move)):
+            board.make_null_move()
+            score = -self.negamax(depth - 3, -beta, -beta + 1, ply + 1, allow_null=False)
+            board.unmake_move()
+            if score >= beta:
+                return beta
 
         moves = generate_legal_moves(board)
         if not moves:
             # Mate is scored relative to the root so the engine prefers
             # faster mates (smaller ply = better score).
-            return -MATE + ply if board.in_check(board.side_to_move) else 0
+            return -MATE + ply if in_check else 0
 
         best = -INF
-        for move in self.order_moves(moves):
+        best_move = None
+        first = True
+        move_number = 0
+
+        for move in self.order_moves(moves, ply, tt_move):
+            move_number += 1
             board.make_move(move)
-            score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+
+            if first:
+                score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+            else:
+                # LMR: late quiet moves at real depth are unlikely to be
+                # best; search them a ply shallower and re-search fully
+                # only when they raise alpha.
+                reduction = 0
+                if (depth >= 3 and move_number > 3 and not in_check
+                        and not move.flags & (CAPTURE | PROMOTION)):
+                    killers = self.killers[ply] if ply < MAX_PLY else (None, None)
+                    if move != killers[0] and move != killers[1]:
+                        reduction = 1
+
+                # PVS zero-window probe.
+                score = -self.negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
+                if reduction and score > alpha:
+                    score = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
+                if alpha < score < beta:
+                    score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+
             board.unmake_move()
+            first = False
 
             if score > best:
                 best = score
+                best_move = move
                 if score > alpha:
                     alpha = score
                     if alpha >= beta:
+                        self._remember_cutoff(move, depth, ply)
                         break  # fail-high: opponent would avoid this line
 
+        flag = (TranspositionTable.EXACT if alpha_orig < best < beta
+                else TranspositionTable.LOWER if best >= beta
+                else TranspositionTable.UPPER)
+        self.tt.store(key, depth, _to_tt(best, ply), flag,
+                      best_move if alpha_orig < best else None)
         return best
 
     def search_root(self, depth, previous_best=None):
@@ -183,14 +317,15 @@ class _Search:
         return best_score, best_move
 
 
-def search(board, max_depth=4, time_limit=None, stop_event=None, info=None):
+def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None):
     """Iterative-deepening alpha-beta.
 
     ``info`` is called after each completed depth with a SearchInfo,
-    which the UCI layer formats as an info line.
+    which the UCI layer formats as an info line. ``tt`` can be shared
+    across searches of the same game to keep its cache warm.
     """
     deadline = time.monotonic() + time_limit if time_limit is not None else None
-    searcher = _Search(board, stop_event, deadline)
+    searcher = _Search(board, stop_event, deadline, tt)
     start = time.monotonic()
 
     best_move, best_score, completed = None, 0, 0

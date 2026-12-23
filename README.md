@@ -25,11 +25,13 @@ chess-coach/
 ├── engine/
 │   ├── core.py          # board geometry (0x88), piece encoding, Move
 │   ├── attacks.py       # "is square X attacked by colour Y?"
-│   ├── board.py         # position state, FEN in/out, make/unmake
+│   ├── board.py         # position state, FEN in/out, make/unmake, null move
 │   ├── movegen.py       # pseudo-legal generation + legality filter
 │   ├── perft.py         # move-generator oracle
+│   ├── zobrist.py       # incremental hash keys
+│   ├── tt.py            # transposition table
 │   ├── eval.py          # material + piece-square tables
-│   ├── search.py        # negamax alpha-beta, quiescence, MVV-LVA, ID
+│   ├── search.py        # negamax PVS, quiescence, TT, null-move, LMR, ID
 │   └── uci.py           # UCI protocol loop
 ├── coach/
 │   ├── screen_reader/   # image -> FEN (PNG codec, locate, templates, recognize)

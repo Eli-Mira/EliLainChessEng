@@ -9,9 +9,10 @@ from .core import (
     WHITE, BLACK, PAWN, KING,
     CASTLE_WK, CASTLE_WQ, CASTLE_BK, CASTLE_BQ, CASTLE_ALL,
     DOUBLE_PUSH, EN_PASSANT, CASTLE_KINGSIDE, CASTLE_QUEENSIDE,
-    make_square, square_name, parse_square, piece_color, on_board,
+    make_square, square_name, parse_square, piece_color, on_board, file_of,
 )
 from .attacks import is_square_attacked
+from . import zobrist
 
 # For every square: which castling rights survive when a piece leaves or
 # arrives there. AND-ing both squares' masks into the rights in one line
@@ -36,6 +37,7 @@ class Board:
         self.halfmove = 0
         self.fullmove = 1
         self.king_sq = [-1, -1]
+        self.hash = 0
         self._history = []
         if fen:
             self.set_fen(fen)
@@ -95,6 +97,22 @@ class Board:
         self.ep_square = -1 if parts[3] == "-" else parse_square(parts[3])
         self.halfmove = int(parts[4]) if len(parts) > 4 else 0
         self.fullmove = int(parts[5]) if len(parts) > 5 else 1
+
+        self.hash = self.compute_hash()
+
+    def compute_hash(self):
+        """Full Zobrist hash -- tests use it to verify the incremental one."""
+        key = 0
+        for sq in range(128):
+            piece = self.squares[sq]
+            if piece is not None:
+                key ^= zobrist.PIECE_KEYS[piece][sq]
+        if self.side_to_move == BLACK:
+            key ^= zobrist.SIDE_KEY
+        key ^= zobrist.castling_hash(self.castling)
+        if self.ep_square >= 0:
+            key ^= zobrist.EP_FILE_KEYS[file_of(self.ep_square)]
+        return key
 
     def to_fen(self):
         rows = []
@@ -172,6 +190,7 @@ class Board:
     def make_move(self, move):
         from_sq, to_sq = move.from_sq, move.to_sq
         piece = self.squares[from_sq]
+        old_castling, old_ep = self.castling, self.ep_square
 
         captured_sq = to_sq
         if move.flags & EN_PASSANT:
@@ -184,6 +203,7 @@ class Board:
         self._history.append((
             move, captured, captured_sq, self.ep_square, self.castling,
             self.halfmove, self.fullmove, self.king_sq[0], self.king_sq[1],
+            self.hash,
         ))
 
         self.squares[to_sq] = piece
@@ -196,12 +216,14 @@ class Board:
 
         # Castling also moves the rook; the king's destination square
         # identifies which side, and the offsets are rank-independent.
+        rook_from = None
         if move.flags & CASTLE_KINGSIDE:
-            self.squares[to_sq - 1] = self.squares[to_sq + 1]
-            self.squares[to_sq + 1] = None
+            rook_from, rook_to = to_sq + 1, to_sq - 1
         elif move.flags & CASTLE_QUEENSIDE:
-            self.squares[to_sq + 1] = self.squares[to_sq - 2]
-            self.squares[to_sq - 2] = None
+            rook_from, rook_to = to_sq - 2, to_sq + 1
+        if rook_from is not None:
+            self.squares[rook_to] = self.squares[rook_from]
+            self.squares[rook_from] = None
 
         if piece.upper() == KING:
             self.king_sq[piece_color(piece)] = to_sq
@@ -227,9 +249,57 @@ class Board:
             self.fullmove += 1
         self.side_to_move ^= 1
 
+        # Incremental Zobrist update: XOR out what left its square, XOR
+        # in what arrived. XOR is order-independent, so this can run
+        # after all the board mutations.
+        if captured is not None:
+            self.hash ^= zobrist.PIECE_KEYS[captured][captured_sq]
+        self.hash ^= zobrist.PIECE_KEYS[piece][from_sq]
+        self.hash ^= zobrist.PIECE_KEYS[self.squares[to_sq]][to_sq]
+        if rook_from is not None:
+            rook = self.squares[rook_to]
+            self.hash ^= zobrist.PIECE_KEYS[rook][rook_from]
+            self.hash ^= zobrist.PIECE_KEYS[rook][rook_to]
+        if old_castling != self.castling:
+            self.hash ^= zobrist.castling_hash(old_castling) ^ zobrist.castling_hash(self.castling)
+        if old_ep >= 0:
+            self.hash ^= zobrist.EP_FILE_KEYS[file_of(old_ep)]
+        if self.ep_square >= 0:
+            self.hash ^= zobrist.EP_FILE_KEYS[file_of(self.ep_square)]
+        self.hash ^= zobrist.SIDE_KEY
+
+    def make_null_move(self):
+        """Pass the turn -- used by null-move pruning in search.
+
+        Goes through the normal history stack (with a None move marker)
+        so an aborted search unwinds it like any other move.
+        """
+        self._history.append((
+            None, None, -1, self.ep_square, self.castling,
+            self.halfmove, self.fullmove, self.king_sq[0], self.king_sq[1],
+            self.hash,
+        ))
+        if self.ep_square >= 0:
+            self.hash ^= zobrist.EP_FILE_KEYS[file_of(self.ep_square)]
+        self.ep_square = -1
+        self.hash ^= zobrist.SIDE_KEY
+        self.side_to_move ^= 1
+        self.halfmove += 1
+
     def unmake_move(self):
         (move, captured, captured_sq, ep, castling,
-         halfmove, fullmove, king_w, king_b) = self._history.pop()
+         halfmove, fullmove, king_w, king_b, hash_) = self._history.pop()
+
+        if move is None:  # null move
+            self.ep_square = ep
+            self.castling = castling
+            self.halfmove = halfmove
+            self.fullmove = fullmove
+            self.king_sq[0] = king_w
+            self.king_sq[1] = king_b
+            self.hash = hash_
+            self.side_to_move ^= 1
+            return
 
         from_sq, to_sq = move.from_sq, move.to_sq
         piece = self.squares[to_sq]
@@ -258,4 +328,5 @@ class Board:
         self.fullmove = fullmove
         self.king_sq[0] = king_w
         self.king_sq[1] = king_b
+        self.hash = hash_
         self.side_to_move ^= 1

@@ -19,6 +19,7 @@ from .core import WHITE, BLACK, parse_square
 from .movegen import generate_legal_moves
 from .perft import perft
 from .search import search, score_to_uci
+from .tt import TranspositionTable
 
 ENGINE_NAME = "ChessCoach"
 ENGINE_VERSION = "0.1"
@@ -50,6 +51,7 @@ class Uci:
         self.stop_event = threading.Event()
         self.search_thread = None
         self._send_lock = threading.Lock()
+        self.tt = TranspositionTable()
 
     # -- output --------------------------------------------------------
 
@@ -83,13 +85,17 @@ class Uci:
                 if command == "uci":
                     self.send(f"id name {ENGINE_NAME} {ENGINE_VERSION}")
                     self.send(f"id author {ENGINE_AUTHOR}")
+                    self.send("option name Hash type spin default 16 min 1 max 512")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
+                elif command == "setoption":
+                    self.cmd_setoption(tokens)
                 elif command == "ucinewgame":
                     self.stop_event.set()
                     self.wait_for_search()
                     self.board = Board()
+                    self.tt.clear()
                 elif command == "position":
                     self.cmd_position(tokens)
                 elif command == "go":
@@ -116,6 +122,22 @@ class Uci:
         self.wait_for_search()
 
     # -- commands ------------------------------------------------------
+
+    def cmd_setoption(self, tokens):
+        """setoption name <name> value <value> -- only Hash is supported."""
+        self.stop_event.set()
+        self.wait_for_search()
+        try:
+            name_index = tokens.index("name")
+            value_index = tokens.index("value")
+        except ValueError:
+            return
+        name = " ".join(tokens[name_index + 1:value_index]).lower()
+        value = " ".join(tokens[value_index + 1:])
+        if name == "hash":
+            megabytes = max(1, min(512, int(value)))
+            # ~64 bytes per entry (list slot + tuple overhead).
+            self.tt = TranspositionTable(entries=(megabytes * 1024 * 1024) // 64)
 
     def cmd_position(self, tokens):
         self.stop_event.set()
@@ -204,6 +226,7 @@ class Uci:
                 max_depth=depth,
                 time_limit=movetime,
                 stop_event=self.stop_event,
+                tt=self.tt,
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "

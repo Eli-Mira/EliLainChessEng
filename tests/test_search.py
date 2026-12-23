@@ -68,8 +68,41 @@ class SearchTests(unittest.TestCase):
             with self.subTest(fen=fen):
                 board = Board(fen)
                 legal = generate_legal_moves(board)
-                result = search(board, max_depth=2)
+                result = search(board, max_depth=3)
                 self.assertIn(result.best_move, legal)
+
+    def test_mate_still_found_deeper_with_tt(self):
+        board = Board("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1")
+        result = search(board, max_depth=4)
+        self.assertEqual(str(result.best_move), "a1a8")
+        self.assertGreaterEqual(result.score, MATE_THRESHOLD)
+
+    def test_shared_tt_across_positions(self):
+        from engine.tt import TranspositionTable
+        tt = TranspositionTable(entries=1 << 10)
+        positions = [
+            Board.START_FEN,
+            "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1",
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+        ]
+        for fen in positions:
+            board = Board(fen)
+            legal = generate_legal_moves(board)
+            result = search(board, max_depth=3, tt=tt)
+            self.assertIn(result.best_move, legal)
+            self.assertEqual(board.to_fen(), fen)  # board restored after search
+        self.assertGreater(tt.probes, 0)
+        self.assertGreater(tt.hits, 0)
+
+    def test_null_move_positions(self):
+        # Pawn-only endgame: null move must be disabled (zugzwang), and
+        # a normal middlegame: enabled. Both must return a legal move.
+        for fen in ("4k3/8/8/8/8/8/4P3/4K3 w - - 0 1",
+                    "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1"):
+            with self.subTest(fen=fen):
+                board = Board(fen)
+                result = search(board, max_depth=4)
+                self.assertIn(result.best_move, generate_legal_moves(board))
 
     def test_depth_progression_is_reported(self):
         depths = []

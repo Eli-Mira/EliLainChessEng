@@ -1,5 +1,6 @@
 """Board state tests: FEN validation, en passant, make/unmake."""
 
+import random
 import unittest
 
 from engine.board import Board
@@ -76,6 +77,24 @@ class MakeUnmakeTests(unittest.TestCase):
         self.assertEqual(board.history_length, 10)
         board.unwind(0)
         self.assertEqual(board.to_fen(), root)
+
+    def test_incremental_hash_matches_full_recompute(self):
+        # The Zobrist key is updated incrementally in make_move; a random
+        # game compared against a from-scratch recompute catches any drift.
+        board = Board()
+        rng = random.Random(7)
+        for _ in range(80):
+            board.make_move(rng.choice(generate_legal_moves(board)))
+            self.assertEqual(board.hash, board.compute_hash(), msg=board.to_fen())
+
+    def test_null_move_roundtrip(self):
+        board = Board("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1")
+        before, hash_before = board.to_fen(), board.hash
+        board.make_null_move()
+        self.assertNotEqual(board.to_fen(), before)
+        board.unmake_move()
+        self.assertEqual(board.to_fen(), before)
+        self.assertEqual(board.hash, hash_before)
 
 
 if __name__ == "__main__":
