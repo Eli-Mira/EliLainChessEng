@@ -15,6 +15,7 @@ bishops cover both colour complexes.
 from .core import (
     WHITE, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, BOARD_SQUARES, make_square,
 )
+from . import nnue
 
 MATERIAL = {PAWN: 100, KNIGHT: 320, BISHOP: 330, ROOK: 500, QUEEN: 900, KING: 0}
 
@@ -113,7 +114,18 @@ TABLES = {
 
 
 def evaluate(board):
-    """Static score from the side to move's perspective, in centipawns."""
+    """Static score from the side to move's perspective, in centipawns.
+
+    Uses the loaded NNUE when there is one, otherwise falls back to the
+    hand-written evaluation below.
+    """
+    nnue_score = nnue.evaluate(board)
+    if nnue_score is not None:
+        return nnue_score
+    return handcrafted_evaluate(board)
+
+
+def handcrafted_evaluate(board):
     white_score = 0
     bishops = {WHITE: 0, 1: 0}
 

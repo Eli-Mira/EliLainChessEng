@@ -5,6 +5,8 @@ Commands:
   divide <depth> [FEN]   per-root-move perft counts (debugging)
   search <depth> [FEN]   iterative-deepening alpha-beta, prints the PV line
   uci                    speak the Universal Chess Interface on stdin/stdout
+  review --journal F     classify a mistake journal into lessons
+  drill  --journal F     interactive drills built from the journal
 """
 
 import sys
@@ -21,6 +23,8 @@ usage:
   python3 main.py divide <depth> [FEN]
   python3 main.py search <depth> [FEN]
   python3 main.py uci
+  python3 main.py review [--journal FILE]
+  python3 main.py drill  [--journal FILE]
   python3 main.py coach --image <board.png> --templates <pieces_dir>
                        [--depth N] [--flipped] [--side w|b] [--castling KQkq] [--speak]
   python3 main.py live --region <x,y,w,h> --templates <pieces_dir>
@@ -77,6 +81,12 @@ def main(argv):
 
     if command == "live":
         return live_command(argv[2:])
+
+    if command == "review":
+        return review_command(argv[2:])
+
+    if command == "drill":
+        return drill_command(argv[2:])
 
     if command == "calibrate":
         return calibrate_command(argv[2:])
@@ -275,6 +285,95 @@ def calibrate_command(argv):
     print(f"saved {sum(saved.values())} templates into {options['out']}/{options['theme']}")
     for code, count in sorted(saved.items()):
         print(f"  {code}: {count}")
+    return 0
+
+
+def _load_journal(path):
+    """Read a JSONL mistake journal into a list of dicts."""
+    import json
+
+    entries = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                entries.append(json.loads(line))
+    return entries
+
+
+def _review_options(argv):
+    options = {"journal": "live_journal.jsonl"}
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--journal":
+            if i + 1 >= len(argv):
+                print("--journal needs a value")
+                return None
+            options["journal"] = argv[i + 1]
+            i += 2
+        else:
+            print(f"unknown option {arg}")
+            return None
+    return options
+
+
+def review_command(argv):
+    """Classify a mistake journal into a review plan and print it."""
+    from coach.review import build_review, summarize
+
+    options = _review_options(argv)
+    if options is None:
+        return 1
+
+    try:
+        entries = _load_journal(options["journal"])
+    except OSError as error:
+        print(f"cannot read journal: {error}")
+        return 1
+
+    plan = build_review(entries)
+    summary = summarize(plan)
+
+    print(f"Reviewed {summary['count']} mistakes from {options['journal']}")
+    print("\nQuality:")
+    for tier, count in sorted(summary["quality"].items()):
+        print(f"  {tier}: {count}")
+    print("\nThemes:")
+    for theme, count in sorted(summary["themes"].items(), key=lambda kv: (-kv[1], kv[0])):
+        print(f"  {theme}: {count}")
+    if summary["tips"]:
+        print("\nPractice tips:")
+        for tip in summary["tips"]:
+            print(f"  {tip}")
+    print("\nMistakes:")
+    for entry in plan:
+        print(f"  [{entry.quality:>11}] {entry.played} vs {entry.best} "
+              f"({entry.theme}) -- {entry.lesson}")
+    return 0
+
+
+def drill_command(argv):
+    """Run interactive drills built from the mistake journal."""
+    from coach.review import build_review, run_drills
+
+    options = _review_options(argv)
+    if options is None:
+        return 1
+
+    try:
+        entries = _load_journal(options["journal"])
+    except OSError as error:
+        print(f"cannot read journal: {error}")
+        return 1
+
+    plan = build_review(entries)
+    if not plan:
+        print("No mistakes journaled -- play a game with 'live' first.")
+        return 0
+
+    score = run_drills(plan)
+    print(f"\nDone: {score}/{len(plan)} correct.")
     return 0
 
 

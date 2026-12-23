@@ -20,6 +20,7 @@ from .movegen import generate_legal_moves
 from .perft import perft
 from .search import search, score_to_uci
 from .tt import TranspositionTable
+from . import nnue
 
 ENGINE_NAME = "ChessCoach"
 ENGINE_VERSION = "0.1"
@@ -86,6 +87,7 @@ class Uci:
                     self.send(f"id name {ENGINE_NAME} {ENGINE_VERSION}")
                     self.send(f"id author {ENGINE_AUTHOR}")
                     self.send("option name Hash type spin default 16 min 1 max 512")
+                    self.send("option name EvalFile type string default <empty>")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
@@ -138,6 +140,11 @@ class Uci:
             megabytes = max(1, min(512, int(value)))
             # ~64 bytes per entry (list slot + tuple overhead).
             self.tt = TranspositionTable(entries=(megabytes * 1024 * 1024) // 64)
+        elif name == "evalfile":
+            if value in ("", "<empty>"):
+                nnue.clear()
+            else:
+                nnue.load(value)
 
     def cmd_position(self, tokens):
         self.stop_event.set()

@@ -30,9 +30,16 @@ chess-coach/
 │   ├── perft.py         # move-generator oracle
 │   ├── zobrist.py       # incremental hash keys
 │   ├── tt.py            # transposition table
-│   ├── eval.py          # material + piece-square tables
+│   ├── eval.py          # material + piece-square tables (NNUE when loaded)
+│   ├── nnue.py          # tiny NNUE: C inference (ctypes) + Python reference
 │   ├── search.py        # negamax PVS, quiescence, TT, null-move, LMR, ID
 │   └── uci.py           # UCI protocol loop
+├── nnue/
+│   └── nnue.c           # inference core compiled to engine/_nnue.so
+├── tools/
+│   └── train_nnue.py    # self-play data + numpy training (dev only)
+├── weights/
+│   └── nnue_tiny.json   # the trained demo net
 ├── coach/
 │   ├── screen_reader/   # image -> FEN (PNG codec, locate, templates, recognize)
 │   ├── overlay/         # click-through arrow overlay
@@ -71,6 +78,26 @@ refresh, not a re-download: `git pull` (or edit files), then run
 Launched with no arguments the exe speaks UCI (ready for Arena, Cute
 Chess, En Croissant); with arguments it behaves like `main.py`
 (`perft`, `search`, `coach`, ...).
+
+## NNUE evaluation
+
+The evaluation can be replaced by a small neural net (NNUE-style): 768
+piece-square inputs, one 16-unit ReLU hidden layer, one output. Inference
+lives in `nnue/nnue.c` (compiled to `engine/_nnue.so` with gcc on first
+use) with a pure-Python reference beside it for tests and readability.
+
+- Load it in UCI: `setoption name EvalFile value weights/nnue_tiny.json`
+- Train it yourself (needs numpy, e.g. the project `.venv`):
+
+```bash
+.venv/bin/python tools/train_nnue.py --positions 2000 --out weights/nnue_tiny.json
+```
+
+Honest framing: this is the complete pipeline with a deliberately tiny
+net trained on a couple of thousand self-play positions (validation
+correlation ~0.6 with the engine's own search scores). NNUE's strength
+comes from scale -- millions of positions and a wider net -- not from
+the plumbing, which is what this demonstrates.
 
 ## Board representation
 

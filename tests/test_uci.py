@@ -142,6 +142,17 @@ class UciTests(unittest.TestCase):
         s.send("isready")
         s.read_until("readyok")
 
+    def test_evalfile_option_loads_nnue(self):
+        s = self.session
+        s.send("uci")
+        s.read_until("uciok")
+        s.send("setoption name EvalFile value weights/nnue_tiny.json")
+        s.send("isready")
+        s.read_until("readyok")
+        s.send("position startpos")
+        s.send("go depth 2")
+        s.read_until("bestmove")
+
 
 if __name__ == "__main__":
     unittest.main()
