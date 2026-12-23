@@ -79,6 +79,15 @@ Launched with no arguments the exe speaks UCI (ready for Arena, Cute
 Chess, En Croissant); with arguments it behaves like `main.py`
 (`perft`, `search`, `coach`, ...).
 
+## Strength limiting (learning opponent)
+
+`UCI_LimitStrength` + `UCI_Elo` (500-2800) make the engine play weaker on
+purpose: lower Elo caps the search depth and raises the chance of playing
+a plausible non-best move within a bounded loss window -- mistakes you can
+punish, not random moves. In a GUI: enable the check option, set the Elo,
+and play. The mapping is a documented heuristic (`engine/strength.py`),
+not a calibrated rating.
+
 ## NNUE evaluation
 
 The evaluation can be replaced by a small neural net (NNUE-style): 768

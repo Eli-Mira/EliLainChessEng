@@ -33,6 +33,7 @@ from .core import (
 )
 from .eval import evaluate, material_value
 from .movegen import generate_legal_moves
+from .strength import choose_move
 from .tt import TranspositionTable
 
 INF = 1_000_000
@@ -290,14 +291,15 @@ class _Search:
                       best_move if alpha_orig < best else None)
         return best
 
-    def search_root(self, depth, previous_best=None):
+    def search_root(self, depth, previous_best=None, exact_scores=False):
         board = self.board
         alpha, beta = -INF, INF
         best_score, best_move = -INF, None
+        scores = []
 
         moves = generate_legal_moves(board)
         if not moves:
-            return (-MATE if board.in_check(board.side_to_move) else 0), None
+            return (-MATE if board.in_check(board.side_to_move) else 0), None, []
 
         moves = self.order_moves(moves)
         if previous_best is not None and previous_best in moves:
@@ -306,38 +308,56 @@ class _Search:
 
         for move in moves:
             board.make_move(move)
-            score = -self.negamax(depth - 1, -beta, -alpha, 1)
+            if exact_scores:
+                # Strength limiting needs real scores for every root move,
+                # not the zero-window bounds PVS leaves behind.
+                score = -self.negamax(depth - 1, -INF, INF, 1)
+            else:
+                score = -self.negamax(depth - 1, -beta, -alpha, 1)
             board.unmake_move()
+            scores.append((score, move))
 
             if score > best_score:
                 best_score, best_move = score, move
                 if score > alpha:
                     alpha = score
 
-        return best_score, best_move
+        return best_score, best_move, scores
 
 
-def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None):
+def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None,
+           strength=None, rng=None):
     """Iterative-deepening alpha-beta.
 
     ``info`` is called after each completed depth with a SearchInfo,
     which the UCI layer formats as an info line. ``tt`` can be shared
-    across searches of the same game to keep its cache warm.
+    across searches of the same game to keep its cache warm. ``strength``
+    caps the depth and may replace the best move with a bounded mistake
+    (see strength.py); pass a seeded ``rng`` for reproducible play.
     """
     deadline = time.monotonic() + time_limit if time_limit is not None else None
     searcher = _Search(board, stop_event, deadline, tt)
     start = time.monotonic()
 
+    if strength is not None:
+        max_depth = min(max_depth, strength.depth_cap)
+        if rng is None:
+            import random
+            rng = random.Random()
+
     best_move, best_score, completed = None, 0, 0
     previous_best = None
+    root_scores = []
     root_history = board.history_length
 
     try:
         for depth in range(1, max_depth + 1):
-            score, move = searcher.search_root(depth, previous_best)
+            score, move, scores = searcher.search_root(
+                depth, previous_best, exact_scores=strength is not None)
 
             best_move, best_score, completed = move, score, depth
             previous_best = move
+            root_scores = scores
 
             if info is not None:
                 info(SearchInfo(depth, score, move, searcher.nodes, time.monotonic() - start))
@@ -348,5 +368,9 @@ def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=N
         pass  # deadline or stop flag: keep the last completed iteration
     finally:
         board.unwind(root_history)
+
+    if strength is not None and root_scores:
+        # Play the chosen move, possibly a deliberate mistake.
+        best_score, best_move = choose_move(root_scores, strength, rng)
 
     return SearchResult(best_move, best_score, completed, searcher.nodes, time.monotonic() - start)

@@ -11,6 +11,7 @@ Supported commands (the standard set plus debug extras):
     d (print board), perft N
 """
 
+import random
 import sys
 import threading
 
@@ -19,6 +20,7 @@ from .core import WHITE, BLACK, parse_square
 from .movegen import generate_legal_moves
 from .perft import perft
 from .search import search, score_to_uci
+from .strength import MAX_ELO, MIN_ELO, from_elo
 from .tt import TranspositionTable
 from . import nnue
 
@@ -53,6 +55,9 @@ class Uci:
         self.search_thread = None
         self._send_lock = threading.Lock()
         self.tt = TranspositionTable()
+        self.limit_strength = False
+        self.elo = 1500
+        self.rng = random.Random()
 
     # -- output --------------------------------------------------------
 
@@ -88,6 +93,8 @@ class Uci:
                     self.send(f"id author {ENGINE_AUTHOR}")
                     self.send("option name Hash type spin default 16 min 1 max 512")
                     self.send("option name EvalFile type string default <empty>")
+                    self.send("option name UCI_LimitStrength type check default false")
+                    self.send(f"option name UCI_Elo type spin default 1500 min {MIN_ELO} max {MAX_ELO}")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
@@ -145,6 +152,10 @@ class Uci:
                 nnue.clear()
             else:
                 nnue.load(value)
+        elif name == "uci_limitstrength":
+            self.limit_strength = value.strip().lower() == "true"
+        elif name == "uci_elo":
+            self.elo = max(MIN_ELO, min(MAX_ELO, int(value)))
 
     def cmd_position(self, tokens):
         self.stop_event.set()
@@ -228,12 +239,15 @@ class Uci:
         self.stop_event = threading.Event()
 
         def run():
+            strength = from_elo(self.elo) if self.limit_strength else None
             result = search(
                 self.board,
                 max_depth=depth,
                 time_limit=movetime,
                 stop_event=self.stop_event,
                 tt=self.tt,
+                strength=strength,
+                rng=self.rng,
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "

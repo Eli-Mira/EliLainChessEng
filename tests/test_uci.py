@@ -153,6 +153,18 @@ class UciTests(unittest.TestCase):
         s.send("go depth 2")
         s.read_until("bestmove")
 
+    def test_strength_options_are_declared_and_accepted(self):
+        s = self.session
+        s.send("uci")
+        lines = s.read_until("uciok")
+        self.assertTrue(any("option name UCI_LimitStrength" in line for line in lines))
+        self.assertTrue(any("option name UCI_Elo" in line for line in lines))
+        s.send("setoption name UCI_LimitStrength value true")
+        s.send("setoption name UCI_Elo value 600")
+        s.send("position startpos")
+        s.send("go depth 2")
+        s.read_until("bestmove")
+
 
 if __name__ == "__main__":
     unittest.main()
