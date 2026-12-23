@@ -13,6 +13,7 @@ if errorlevel 1 (
 )
 
 set DESKTOP=%USERPROFILE%\Desktop
+if exist "D:\Desktop" set DESKTOP=D:\Desktop
 if not exist "%DESKTOP%" set DESKTOP=%USERPROFILE%\OneDrive\Desktop
 copy /Y "dist\EliLainChessEng.exe" "%DESKTOP%\EliLainChessEng.exe" >nul
 echo Refreshed "%DESKTOP%\EliLainChessEng.exe"
