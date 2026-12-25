@@ -3,6 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/png" href="/icon.png">
+<link rel="shortcut icon" href="/favicon.ico">
 <title>COPLAND OS // ELILAIN CHESS [LAYER 07]</title>
 <style>
   :root {
@@ -55,17 +57,27 @@
     user-select: none;
   }
 
-  /* Bruised Twilight + Bleeding Red-Shadow Atmosphere */
+  /* Lain Background Wallpaper Layer (adjustable opacity via --bg-alpha) */
+  .lain-wallpaper {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    pointer-events: none;
+    background: url("/bg.jpg") right center / cover no-repeat;
+    opacity: var(--bg-alpha, 0.90);
+    transition: opacity 220ms var(--ease);
+  }
+
+  /* Subtle vignette: keeps left board dark & lets Lain shine through right glass */
   body::before {
     content: "";
     position: fixed;
     inset: 0;
     pointer-events: none;
     background:
-      radial-gradient(760px 440px at 82% 8%, rgba(204, 84, 70, 0.16), transparent 62%),
-      radial-gradient(640px 420px at 12% 10%, rgba(92, 194, 214, 0.085), transparent 65%),
-      radial-gradient(700px 460px at 65% 94%, rgba(137, 65, 173, 0.12), transparent 66%),
-      linear-gradient(180deg, #04040a 0%, #09060d 55%, #120508 100%);
+      linear-gradient(90deg, rgba(5, 5, 11, 0.86) 0%, rgba(7, 7, 15, 0.34) 55%, rgba(12, 6, 11, 0.12) 100%),
+      radial-gradient(640px 420px at 14% 12%, rgba(92, 194, 214, 0.08), transparent 65%),
+      radial-gradient(700px 460px at 88% 92%, rgba(204, 84, 70, 0.12), transparent 66%);
     z-index: 0;
   }
 
@@ -204,19 +216,20 @@
   .pill.violet { color: #d8c2ee; border-color: rgba(137,65,173,0.48); background: var(--violet-soft); }
   .pill.rose { color: var(--rust); border-color: rgba(204,84,70,0.52); background: var(--rust-soft); }
 
-  /* Industrial Hardware Double-Bezel Shell + Core */
+  /* Industrial Hardware Double-Bezel Shell + Frosted Glass Core */
   .shell {
-    background: var(--shell);
-    border: 1px solid var(--shell-bdr);
+    background: rgba(12, 15, 26, 0.28);
+    border: 1px solid rgba(155, 176, 206, 0.2);
     border-radius: 16px;
     padding: 5px;
-    box-shadow: 0 22px 48px rgba(0,0,0,0.52), 0 4px 20px rgba(204, 84, 70, 0.07);
+    box-shadow: 0 22px 48px rgba(0,0,0,0.48), 0 4px 20px rgba(204, 84, 70, 0.09);
+    backdrop-filter: blur(3px);
   }
   .core {
-    background: var(--card);
+    background: rgba(9, 11, 20, 0.44);
     border-radius: 12px;
-    border: 1px solid rgba(145, 168, 200, 0.09);
-    box-shadow: inset 0 1px 0 rgba(254, 243, 215, 0.05);
+    border: 1px solid rgba(145, 168, 200, 0.12);
+    box-shadow: inset 0 1px 0 rgba(254, 243, 215, 0.08);
     padding: 13px;
     height: 100%;
   }
@@ -474,8 +487,8 @@
 
   /* Feedback & PV cards */
   .feedback-box {
-    background: var(--inset);
-    border: 1px solid rgba(255,255,255,0.07);
+    background: rgba(6, 8, 15, 0.56);
+    border: 1px solid rgba(255,255,255,0.09);
     border-left: 3px solid var(--cyan);
     border-radius: 12px;
     padding: 10px 12px;
@@ -491,8 +504,8 @@
 
   .moves-box {
     flex: 1; min-height: 0; overflow-y: auto;
-    background: var(--inset);
-    border: 1px solid rgba(255,255,255,0.06);
+    background: rgba(6, 8, 15, 0.44);
+    border: 1px solid rgba(255,255,255,0.08);
     border-radius: 12px;
     padding: 9px 12px;
     font-family: var(--font-mono);
@@ -594,8 +607,9 @@
 </style>
 </head>
 <body>
-<!-- Iconic Serial Experiments Lain power lines & utility pole backdrop -->
-<svg class="wired-bg" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true">
+<div class="lain-wallpaper" id="lainBg"></div>
+<!-- Subtle Serial Experiments Lain power lines overlay -->
+<svg class="wired-bg" viewBox="0 0 1440 900" preserveAspectRatio="none" aria-hidden="true" style="opacity:0.10;">
   <!-- Right utility pole & crossbars -->
   <g stroke="#cc5446" stroke-width="2.4" fill="none">
     <line x1="1265" y1="60" x2="1272" y2="900" stroke-width="7"/>
@@ -628,15 +642,8 @@
   <!-- TOP FLOATING COPLAND OS / NAVI BAR -->
   <header class="topbar">
     <div class="brand">
-      <div class="brand-mark">
-        <svg width="24" height="24" viewBox="0 0 32 32" fill="none">
-          <g class="spin-slow">
-            <ellipse cx="16" cy="16" rx="12" ry="6" stroke="#5cc2d6" stroke-width="1.2" opacity="0.9"/>
-            <ellipse cx="16" cy="16" rx="12" ry="6" stroke="#ffa431" stroke-width="1.2" transform="rotate(60 16 16)" opacity="0.8"/>
-            <ellipse cx="16" cy="16" rx="12" ry="6" stroke="#cc5446" stroke-width="1.2" transform="rotate(120 16 16)" opacity="0.8"/>
-          </g>
-          <circle cx="16" cy="16" r="2.8" fill="#fef3d7"/>
-        </svg>
+      <div class="brand-mark" style="padding:0;overflow:hidden;">
+        <img src="/icon.png" alt="EliLain" style="width:100%;height:100%;object-fit:cover;display:block;">
       </div>
       <div>
         <div class="brand-eyebrow"><span class="pulse"></span> COPLAND OS // LAYER 07 · V0.3</div>
@@ -874,6 +881,12 @@
           <div class="stat"><div class="stat-val">~3,244×</div><div class="stat-lbl">kiwipete d4 speedup</div></div>
           <div class="stat"><div class="stat-val">77 ms</div><div class="stat-lbl">kiwipete d8 (9-ply PV)</div></div>
           <div class="stat"><div class="stat-val">79 KB</div><div class="stat-lbl">C11 bitboard binary</div></div>
+        </div>
+
+        <div class="slider-row" style="background:var(--inset);padding:10px 14px;border-radius:12px;border:1px solid rgba(145,168,200,0.12);margin-top:0;">
+          <span style="font-family:var(--font-mono);font-size:11px;color:var(--amber);font-weight:700;">LAIN WALLPAPER</span>
+          <input type="range" id="bgAlphaSlider" min="0" max="100" value="72">
+          <span id="bgAlphaVal" style="font-family:var(--font-mono);font-size:11px;color:var(--fg-sub);min-width:42px;text-align:right;">72%</span>
         </div>
 
         <div class="moves-box" id="sysBox" style="font-size:12px;">Click RUN TURBO SELF-TEST to verify perft(5) = 4,865,609 and depth-8 search live.</div>
@@ -1276,6 +1289,22 @@ async function init() {
     if (e.ctrlKey && e.key.toLowerCase() === "f") { e.preventDefault(); flipped = !flipped; renderState(S); }
     if (e.ctrlKey && e.key.toLowerCase() === "n") { e.preventDefault(); renderState(await api("/api/new", {})); }
     if (e.key === "Escape") { selectedSq = null; renderState(S); }
+  };
+
+  // Background wallpaper opacity control (persisted)
+  const savedBg = localStorage.getItem("lain_bg_alpha");
+  const bgSlider = document.getElementById("bgAlphaSlider");
+  const bgVal = document.getElementById("bgAlphaVal");
+  const applyBg = (pct) => {
+    document.documentElement.style.setProperty("--bg-alpha", (pct / 100).toFixed(2));
+    bgVal.textContent = pct + "%";
+    bgSlider.value = pct;
+  };
+  applyBg(savedBg !== null ? Number(savedBg) : 90);
+  bgSlider.oninput = e => {
+    const v = Number(e.target.value);
+    applyBg(v);
+    localStorage.setItem("lain_bg_alpha", String(v));
   };
 
   window.addEventListener("beforeunload", () => navigator.sendBeacon?.("/api/shutdown", "{}"));

@@ -54,12 +54,16 @@ DEFAULT_TEMPLATES = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng\pieces")
 DEFAULT_NNUE = "weights/nnue_tiny.json"
 
 
-def _ui_html_path() -> Path:
+def _asset_path(rel: str) -> Path:
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
-        p = Path(sys._MEIPASS) / "coach" / "web_ui" / "index.html"
+        p = Path(sys._MEIPASS) / rel
         if p.exists():
             return p
-    return Path(__file__).resolve().parent / "web_ui" / "index.html"
+    return Path(__file__).resolve().parent.parent / rel
+
+
+def _ui_html_path() -> Path:
+    return _asset_path("coach/web_ui/index.html")
 
 
 def _image_to_bmp_data_uri(image) -> str:
@@ -432,6 +436,24 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                 self.send_header("Cache-Control", "no-store")
                 self.end_headers()
                 self.wfile.write(html_bytes)
+            elif path in ("/bg.jpg", "/icon.png", "/favicon.ico"):
+                mapping = {
+                    "/bg.jpg": ("coach/web_ui/bg.jpg", "image/jpeg"),
+                    "/icon.png": ("coach/web_ui/icon.png", "image/png"),
+                    "/favicon.ico": ("assets/elilain.ico", "image/x-icon"),
+                }
+                rel, ctype = mapping[path]
+                ap = _asset_path(rel)
+                if ap.exists():
+                    blob = ap.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(len(blob)))
+                    self.send_header("Cache-Control", "max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(blob)
+                else:
+                    self._send_json({"error": "asset not found"}, 404)
             elif path == "/api/state":
                 with state.lock:
                     snap = state.snapshot()
