@@ -242,6 +242,13 @@ class NativeEngine:
                         self._proc.kill()
                     except Exception:
                         pass
+                finally:
+                    for stream in (self._proc.stdin, self._proc.stdout):
+                        if stream is not None:
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
                 self._proc = None
 
 

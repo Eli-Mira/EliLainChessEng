@@ -22,14 +22,30 @@ def _is_interactive():
         return False
 
 
+def _hide_console():
+    """Hide the attached Windows console when launching the visual GUI."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.kernel32.GetConsoleWindow()
+        if hwnd:
+            ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+    except Exception:
+        pass
+
+
 def run():
     if len(sys.argv) == 1:
         if _is_interactive():
+            _hide_console()
             from coach.gui import run_gui
             run_gui()
         else:
             uci_loop()
     else:
+        if sys.argv[1] == "gui":
+            _hide_console()
         raise SystemExit(main(sys.argv))
 
 
