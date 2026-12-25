@@ -16,7 +16,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -795,8 +797,6 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                     tts.speak("Copland O S online. Layer 7 connected.", async_mode=True)
                     self._send_json({"ok": True, "backend": backend or "fallback"})
                 elif path == "/api/llm/ping":
-                    import urllib.error
-                    import urllib.request
                     url = (body.get("llmUrl") or "").strip()
                     if not url:
                         self._send_json({"ok": False, "status": "No URL configured (offline engine coach active)"})
