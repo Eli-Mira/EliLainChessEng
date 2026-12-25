@@ -69,6 +69,70 @@ class UpgradeTests(unittest.TestCase):
         if sys.platform == "win32":
             self.assertIn(backend, ("pyttsx3", "sapi"))
 
+    def test_opening_book_returns_legal_move(self):
+        from engine import book
+        from engine.movegen import generate_legal_moves
+        b = Board()
+        mv, name = book.lookup(b, preferred_style="aggressive")
+        self.assertIsNotNone(mv)
+        self.assertTrue(name)
+        self.assertIn(mv, generate_legal_moves(b))
+
+    def test_behavior_modes_and_presets(self):
+        from engine.strength import BEHAVIORS, from_elo
+        for b in BEHAVIORS:
+            s = from_elo(1200, b)
+            self.assertEqual(s.behavior, b)
+        self.assertEqual(from_elo(1200, "punisher").blunder_rate, 0.0)
+        self.assertGreater(from_elo(1500, "teacher").blunder_rate, from_elo(1500, "solid").blunder_rate)
+
+    def test_endgame_mop_up_prefers_cornered_king(self):
+        from engine.eval import handcrafted_evaluate
+        center = Board("4K3/8/8/4k3/8/8/4Q3/8 w - - 0 1")
+        corner = Board("k7/8/1K6/8/8/8/1Q6/8 w - - 0 1")
+        self.assertGreater(handcrafted_evaluate(corner), handcrafted_evaluate(center))
+
+    def test_discuss_offline_answers(self):
+        from coach.discuss import discuss
+        reply, facts, mode = discuss(Board(), "What are the top 3 lines?", depth=2)
+        self.assertEqual(mode, "offline")
+        self.assertIn("1.", reply)
+        self.assertGreaterEqual(len(facts["top3"]), 2)
+
+        t_reply, _, _ = discuss(Board(), "Any threats or hanging pieces?", depth=2)
+        self.assertIn("Best reply", t_reply)
+
+    def test_win32_capture_region_zero_dep(self):
+        if sys.platform != "win32":
+            self.skipTest("Win32 GDI capture test")
+        from coach.screen_reader.capture import capture_region
+        img = capture_region(0, 0, 32, 32)
+        self.assertEqual(img.width, 32)
+        self.assertEqual(img.height, 32)
+        self.assertEqual(len(img.pixels), 32 * 32 * 3)
+
+    def test_uci_new_options_multipv_and_behavior(self):
+        proc = subprocess.Popen(
+            [sys.executable, "main.py", "uci"],
+            cwd=ROOT,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=False,
+        )
+        out, err = proc.communicate(
+            b"uci\nsetoption name CoachBehavior value teacher\n"
+            b"setoption name OwnBook value false\n"
+            b"setoption name MultiPV value 3\n"
+            b"position startpos\ngo depth 2\nquit\n",
+            timeout=15,
+        )
+        text = out.decode("utf-8", errors="replace")
+        self.assertEqual(proc.returncode, 0, err.decode("utf-8", errors="replace"))
+        self.assertIn("option name CoachBehavior", text)
+        self.assertIn("option name OwnBook", text)
+        self.assertIn("option name MultiPV", text)
+
 
 if __name__ == "__main__":
     unittest.main()

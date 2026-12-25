@@ -1,13 +1,14 @@
 @echo off
 REM Rebuild the engine exe from the current checkout and refresh the copy
-REM on the Desktop. No re-download needed: update the repo (git pull) or
-REM edit files, then run this script again.
+REM on the Desktop. Pure stdlib + tkinter + Win32 GDI capture (no numpy/PIL).
 setlocal
 set PY=%LOCALAPPDATA%\Programs\Python\Python314\python.exe
 if not exist "%PY%" set PY=python
 
 "%PY%" -m PyInstaller --noconfirm --onefile --name EliLainChessEng ^
   --distpath dist --workpath build --specpath . ^
+  --exclude-module numpy --exclude-module PIL --exclude-module matplotlib ^
+  --exclude-module scipy --exclude-module pandas ^
   --add-data "weights\nnue_tiny.json;weights" ^
   --add-data "nnue\nnue.c;nnue" ^
   launcher.py

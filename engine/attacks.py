@@ -1,12 +1,11 @@
-"""Attack detection on the 0x88 mailbox.
+"""Attack detection on the 0x88 mailbox (hot-path optimized).
 
-``is_square_attacked`` answers the only question check detection needs:
-can any piece of colour X attack square S? It is also the hot path of
-the legal-move filter, so the cheapest attackers (pawns, knights) are
-tested before sliding rays.
+``is_square_attacked`` checks the cheapest attackers first (pawns,
+knights, king) before sliding rays, using direct character checks and
+bitmask bounds (``sq & 0x88``) to avoid helper call overhead.
 """
 
-from .core import WHITE, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, on_board
+from .core import WHITE
 
 KNIGHT_OFFSETS = (33, 31, 18, 14, -33, -31, -18, -14)
 BISHOP_OFFSETS = (17, 15, -17, -15)
@@ -14,47 +13,54 @@ ROOK_OFFSETS = (16, 1, -16, -1)
 KING_OFFSETS = (17, 16, 15, 1, -1, -15, -16, -17)
 
 
-def _has_piece(squares, sq, kind, color):
-    if not on_board(sq):
-        return False
-    piece = squares[sq]
-    if piece is None or piece.upper() != kind:
-        return False
-    return (color == WHITE) == piece.isupper()
-
-
 def is_square_attacked(board, sq, by_color):
     squares = board.squares
 
-    # Pawns: a white pawn attacks upward, so it must sit one rank below
-    # the target square; a black pawn sits one rank above it.
     if by_color == WHITE:
-        if _has_piece(squares, sq - 15, PAWN, by_color) or _has_piece(squares, sq - 17, PAWN, by_color):
+        t = sq - 15
+        if not (t & 0x88) and squares[t] == "P":
             return True
+        t = sq - 17
+        if not (t & 0x88) and squares[t] == "P":
+            return True
+        n, k, b, r, q = "N", "K", "B", "R", "Q"
     else:
-        if _has_piece(squares, sq + 15, PAWN, by_color) or _has_piece(squares, sq + 17, PAWN, by_color):
+        t = sq + 15
+        if not (t & 0x88) and squares[t] == "p":
             return True
+        t = sq + 17
+        if not (t & 0x88) and squares[t] == "p":
+            return True
+        n, k, b, r, q = "n", "k", "b", "r", "q"
 
     for offset in KNIGHT_OFFSETS:
-        if _has_piece(squares, sq + offset, KNIGHT, by_color):
+        t = sq + offset
+        if not (t & 0x88) and squares[t] == n:
             return True
 
     for offset in KING_OFFSETS:
-        if _has_piece(squares, sq + offset, KING, by_color):
+        t = sq + offset
+        if not (t & 0x88) and squares[t] == k:
             return True
 
-    # Sliders: walk each ray until it leaves the board or hits a piece.
-    # Only the first piece on a ray matters -- everything behind it is
-    # blocked -- so stop at the first occupant.
-    for offsets, sliders in ((BISHOP_OFFSETS, (BISHOP, QUEEN)), (ROOK_OFFSETS, (ROOK, QUEEN))):
-        for offset in offsets:
-            target = sq + offset
-            while on_board(target):
-                piece = squares[target]
-                if piece is not None:
-                    if piece.upper() in sliders and (by_color == WHITE) == piece.isupper():
-                        return True
-                    break
-                target += offset
+    for offset in BISHOP_OFFSETS:
+        t = sq + offset
+        while not (t & 0x88):
+            piece = squares[t]
+            if piece is not None:
+                if piece == b or piece == q:
+                    return True
+                break
+            t += offset
+
+    for offset in ROOK_OFFSETS:
+        t = sq + offset
+        while not (t & 0x88):
+            piece = squares[t]
+            if piece is not None:
+                if piece == r or piece == q:
+                    return True
+                break
+            t += offset
 
     return False

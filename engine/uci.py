@@ -20,7 +20,7 @@ from .core import WHITE, BLACK, parse_square
 from .movegen import generate_legal_moves
 from .perft import perft
 from .search import search, score_to_uci
-from .strength import MAX_ELO, MIN_ELO, from_elo
+from .strength import BEHAVIORS, MAX_ELO, MIN_ELO, from_elo
 from .tt import TranspositionTable
 from . import nnue
 
@@ -57,6 +57,9 @@ class Uci:
         self.tt = TranspositionTable()
         self.limit_strength = False
         self.elo = 1500
+        self.behavior = "normal"
+        self.own_book = True
+        self.multi_pv = 1
         self.rng = random.Random()
 
     # -- output --------------------------------------------------------
@@ -102,6 +105,10 @@ class Uci:
                     self.send("option name EvalFile type string default <empty>")
                     self.send("option name UCI_LimitStrength type check default false")
                     self.send(f"option name UCI_Elo type spin default 1500 min {MIN_ELO} max {MAX_ELO}")
+                    vars_str = " ".join(f"var {b}" for b in BEHAVIORS)
+                    self.send(f"option name CoachBehavior type combo default normal {vars_str}")
+                    self.send("option name OwnBook type check default true")
+                    self.send("option name MultiPV type spin default 1 min 1 max 5")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
@@ -169,6 +176,14 @@ class Uci:
             self.limit_strength = value.strip().lower() == "true"
         elif name == "uci_elo":
             self.elo = max(MIN_ELO, min(MAX_ELO, int(value)))
+        elif name == "coachbehavior":
+            b = value.strip().lower()
+            if b in BEHAVIORS:
+                self.behavior = b
+        elif name == "ownbook":
+            self.own_book = value.strip().lower() == "true"
+        elif name == "multipv":
+            self.multi_pv = max(1, min(5, int(value)))
 
     def cmd_position(self, tokens):
         self.stop_event.set()
@@ -252,7 +267,7 @@ class Uci:
         self.stop_event = threading.Event()
 
         def run():
-            strength = from_elo(self.elo) if self.limit_strength else None
+            strength = from_elo(self.elo, self.behavior) if (self.limit_strength or self.behavior != "normal") else None
             result = search(
                 self.board,
                 max_depth=depth,
@@ -261,16 +276,20 @@ class Uci:
                 tt=self.tt,
                 strength=strength,
                 rng=self.rng,
+                exact_root=self.multi_pv > 1,
+                use_book=self.own_book,
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "
                     f"time {int(i.time * 1000)} pv "
                     f"{' '.join(str(m) for m in (i.pv or ((i.best_move,) if i.best_move else ())))}"),
             )
+            if self.multi_pv > 1 and result.root_scores:
+                for rank, (sc, mv) in enumerate(result.root_scores[:self.multi_pv], 1):
+                    self.send(f"info depth {result.depth} multipv {rank} score {score_to_uci(sc)} pv {mv}")
             if result.best_move is not None:
                 self.send(f"bestmove {result.best_move}")
             else:
-                # 0000 is the UCI null move, used when no move exists.
                 self.send("bestmove 0000")
 
         self.search_thread = threading.Thread(target=run, daemon=True)

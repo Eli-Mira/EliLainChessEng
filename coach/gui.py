@@ -1,21 +1,27 @@
 """Interactive desktop GUI for EliLainChessEng (pure tkinter, zero extra deps).
 
-Connects every module into one Sakura-dark desktop app:
-- Play & Coach: play vs EliLainChessEng (Elo 500-2800), free analysis,
-  endgame trainer presets, live eval bar, hint arrows, mistake explanations
-  (for both player and Elo-limited engine mistakes), NNUE toggle, TTS voice,
-  FEN/PGN helpers, and automatic mistake journaling.
-- Review & Drill: summarize live_journal.jsonl and drill missed positions
-  directly on an interactive board.
-- Live Screen Coach: visual drag-to-select board region picker, theme
-  calibration, click-through arrow overlay, and continuous capture loop.
-- Engine / UCI: live status, self-test, and GUI integration instructions.
+Tabs:
+1. Play & Coach: play vs EliLainChessEng with explicit Behavior modes
+   (Normal / Teacher / Aggressive / Solid / Punisher), Elo presets
+   (600..2300 + MAX), Opening Book, Multi-PV top 3 lines, Endgame Trainer
+   presets, eval bar, hint arrows, mistake explanations (for both player
+   and Elo-limited engine mistakes), NNUE toggle, TTS voice, FEN/PGN.
+2. Discuss / Coach Chat: ask natural questions about the current board
+   (or latest screen-shared board). Works 100% offline using live engine
+   facts, with optional OpenAI-compatible LLM enhancement (e.g. FreeLLMAPI
+   :31415 or local Ollama).
+3. Live Screen Coach (Vision): drag-to-select board region, side-by-side
+   live screen preview + recognized 8x8 board with theme & confidence,
+   one-click Snap & Analyze, one-click Calibrate from Screen, click-through
+   overlay arrows, and voice coaching.
+4. Review & Drill: summarize live_journal.jsonl and drill mistakes on an
+   interactive board.
+5. Engine / UCI: live diagnostics, self-test, and external GUI guide.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import random
 import threading
 import time
@@ -23,26 +29,26 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
-from engine import nnue
+from engine import book, nnue
 from engine.board import Board
 from engine.core import (
-    BLACK, WHITE, Move, file_of, make_square, piece_color, rank_of, square_name,
+    BLACK, WHITE, Move, file_of, make_square, piece_color, rank_of,
 )
 from engine.movegen import generate_legal_moves
 from engine.perft import perft
 from engine.search import MATE_THRESHOLD, score_to_uci, search
-from engine.strength import MAX_ELO, MIN_ELO, from_elo
+from engine.strength import BEHAVIORS, ELO_PRESETS, MAX_ELO, MIN_ELO, from_elo
 from engine.tt import TranspositionTable
 from engine.uci import ENGINE_NAME, ENGINE_VERSION
 
+from .discuss import discuss
 from .live import BLUNDER_THRESHOLD, MISTAKE_THRESHOLD, LiveCoach
 from .overlay.overlay import Arrow, Overlay, select_region
-from .review import (
-    build_review, explain_mistake, parse_friendly_move, summarize,
-)
+from .review import build_review, explain_mistake, parse_friendly_move, summarize
 from .screen_reader.calibrate import calibrate
 from .screen_reader.capture import capture_region
 from .screen_reader.image import load_png
+from .screen_reader.recognize import recognize
 from .screen_reader.templates import load_templates
 from .voice import tts
 
@@ -70,6 +76,14 @@ GLYPHS = {
     "k": "♚", "q": "♛", "r": "♜", "b": "♝", "n": "♞", "p": "♟",
 }
 
+BEHAVIOR_LABELS = {
+    "normal": "Normal — Balanced at Elo",
+    "teacher": "Teacher — Makes Learnable Mistakes + Explains",
+    "aggressive": "Aggressive — Sharp & Tactical",
+    "solid": "Solid — Safe & Positional",
+    "punisher": "Punisher — Zero Mercy",
+}
+
 PRESETS = {
     "Start Position": Board.START_FEN,
     "Endgame: KQ vs K": "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1",
@@ -93,6 +107,26 @@ def _square_at(x, y, board_size, flipped):
     f = 7 - col if flipped else col
     r = row if flipped else 7 - row
     return make_square(f, r)
+
+
+def _image_to_ppm_photo(image, max_size=260):
+    """Convert coach.screen_reader.image.Image to tk.PhotoImage via PPM (no PIL!)."""
+    w, h = image.width, image.height
+    scale = max(1, max(w, h) // max_size)
+    nw = max(1, w // scale)
+    nh = max(1, h // scale)
+    out = bytearray()
+    src = image.pixels
+    row_stride = w * 3
+    for y in range(nh):
+        sy = min(h - 1, y * scale)
+        row_off = sy * row_stride
+        for x in range(nw):
+            sx = min(w - 1, x * scale)
+            off = row_off + sx * 3
+            out.extend(src[off:off + 3])
+    header = f"P6\n{nw} {nh}\n255\n".encode("ascii")
+    return tk.PhotoImage(data=header + bytes(out))
 
 
 def _draw_board(canvas, board, size, flipped=False, selected=None,
@@ -135,7 +169,7 @@ def _draw_board(canvas, board, size, flipped=False, selected=None,
 
             piece = board.squares[sq]
             if piece is not None:
-                font_size = max(16, int(cell * 0.62))
+                font_size = max(12, int(cell * 0.62))
                 cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
                 fg = "#ffffff" if piece.isupper() else "#17171f"
                 shadow = "#17171f" if piece.isupper() else "#dcdce6"
@@ -148,16 +182,16 @@ def _draw_board(canvas, board, size, flipped=False, selected=None,
                     font=("Segoe UI Symbol", font_size), fill=fg,
                 )
 
-            if col == 0:
+            if col == 0 and cell >= 28:
                 canvas.create_text(
-                    x0 + 4, y0 + 3, text=str(r + 1), anchor="nw",
-                    font=("Segoe UI", max(8, int(cell * 0.16))),
+                    x0 + 3, y0 + 2, text=str(r + 1), anchor="nw",
+                    font=("Segoe UI", max(7, int(cell * 0.16))),
                     fill=SQ_DARK if is_light else SQ_LIGHT,
                 )
-            if row == 7:
+            if row == 7 and cell >= 28:
                 canvas.create_text(
-                    x1 - 4, y1 - 3, text="abcdefgh"[f], anchor="se",
-                    font=("Segoe UI", max(8, int(cell * 0.16))),
+                    x1 - 3, y1 - 2, text="abcdefgh"[f], anchor="se",
+                    font=("Segoe UI", max(7, int(cell * 0.16))),
                     fill=SQ_DARK if is_light else SQ_LIGHT,
                 )
 
@@ -169,13 +203,12 @@ def _draw_board(canvas, board, size, flipped=False, selected=None,
         canvas.create_line(
             (fc + 0.5) * cell, (fr + 0.5) * cell,
             (tc + 0.5) * cell, (tr + 0.5) * cell,
-            arrow="last", fill=arrow.color, width=max(4, int(cell * 0.1)),
-            arrowshape=(14, 18, 7),
+            arrow="last", fill=arrow.color, width=max(3, int(cell * 0.1)),
+            arrowshape=(12, 16, 6),
         )
 
 
 def _export_pgn(moves, start_fen, result="*"):
-    """Build a minimal valid PGN string from a list of UCI moves."""
     headers = [
         '[Event "EliLainChessEng Session"]',
         '[Site "Local"]',
@@ -199,14 +232,15 @@ def _append_journal(path, entry):
 
 
 class ChessCoachApp:
-    BOARD_SIZE = 512
+    BOARD_SIZE = 500
+    VISION_SIZE = 256
     DRILL_SIZE = 384
 
     def __init__(self, root: tk.Tk):
         self.root = root
-        self.root.title(f"{ENGINE_NAME} {ENGINE_VERSION} — Desktop Chess Coach")
+        self.root.title(f"{ENGINE_NAME} {ENGINE_VERSION} — Desktop Chess Coach & Vision")
         self.root.configure(bg=BG)
-        self.root.minsize(920, 620)
+        self.root.minsize(980, 670)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
         # Shared engine state
@@ -221,13 +255,16 @@ class ChessCoachApp:
         self.arrows: list[Arrow] = []
         self.thinking = False
         self._stop_event = threading.Event()
-        self._last_eval_white = 0  # centipawns from White's POV
+        self._last_eval_white = 0
+        self._last_feedback = ""
         self._pending_best: tuple[Move | None, int] = (None, 0)
 
-        # Live screen coach state
+        # Vision / live screen coach state
         self._live_stop = threading.Event()
         self._live_thread: threading.Thread | None = None
         self._overlay: Overlay | None = None
+        self._preview_photo = None
+        self._vision_board: Board | None = None
 
         # Drill state
         self._drill_plan = []
@@ -240,15 +277,26 @@ class ChessCoachApp:
 
         # Tk variables
         self.var_mode = tk.StringVar(value="white")
+        self.var_behavior = tk.StringVar(value="teacher")
         self.var_preset = tk.StringVar(value="Start Position")
         self.var_limit = tk.BooleanVar(value=True)
-        self.var_elo = tk.IntVar(value=1400)
+        self.var_elo = tk.IntVar(value=1200)
         self.var_depth = tk.IntVar(value=3)
+        self.var_book = tk.BooleanVar(value=True)
         self.var_nnue = tk.BooleanVar(value=False)
         self.var_voice = tk.BooleanVar(value=False)
+        self.var_auto_hint = tk.BooleanVar(value=True)
         self.var_flipped = tk.BooleanVar(value=False)
         self.var_journal = tk.StringVar(value=DEFAULT_JOURNAL)
 
+        # Discuss tab vars
+        self.var_discuss_src = tk.StringVar(value="play")
+        self.var_discuss_speak = tk.BooleanVar(value=False)
+        self.var_llm_url = tk.StringVar(value="")
+        self.var_llm_key = tk.StringVar(value="")
+        self.var_llm_model = tk.StringVar(value="auto")
+
+        # Vision tab vars
         self.var_region = tk.StringVar(value="")
         self.var_templates = tk.StringVar(value=DEFAULT_TEMPLATES)
         self.var_live_flipped = tk.BooleanVar(value=False)
@@ -274,7 +322,7 @@ class ChessCoachApp:
             pass
         style.configure("TNotebook", background=BG, borderwidth=0)
         style.configure("TNotebook.Tab", background=PANEL, foreground=MUTED,
-                        padding=(14, 7), font=("Segoe UI", 9, "bold"))
+                        padding=(13, 7), font=("Segoe UI", 9, "bold"))
         style.map("TNotebook.Tab",
                   background=[("selected", PANEL_ALT)],
                   foreground=[("selected", ACCENT)])
@@ -283,14 +331,14 @@ class ChessCoachApp:
         style.configure("TLabel", background=PANEL, foreground=FG, font=("Segoe UI", 9))
         style.configure("Muted.TLabel", background=PANEL, foreground=MUTED, font=("Segoe UI", 8))
         style.configure("Title.TLabel", background=PANEL, foreground=ACCENT,
-                        font=("Segoe UI", 11, "bold"))
+                        font=("Segoe UI", 10, "bold"))
         style.configure("TCheckbutton", background=PANEL, foreground=FG, font=("Segoe UI", 9))
         style.configure("TRadiobutton", background=PANEL, foreground=FG, font=("Segoe UI", 9))
         style.configure("TButton", background=PANEL_ALT, foreground=FG,
-                        font=("Segoe UI", 9), padding=(8, 4))
+                        font=("Segoe UI", 8), padding=(7, 4))
         style.map("TButton", background=[("active", BORDER)])
         style.configure("Accent.TButton", background=ACCENT_DARK, foreground="#ffffff",
-                        font=("Segoe UI", 9, "bold"), padding=(10, 5))
+                        font=("Segoe UI", 9, "bold"), padding=(9, 5))
         style.map("Accent.TButton", background=[("active", ACCENT)])
 
     # -- layout --------------------------------------------------------
@@ -312,25 +360,27 @@ class ChessCoachApp:
         self.tabs.pack(fill="both", expand=True, padx=10, pady=8)
 
         self.tab_play = ttk.Frame(self.tabs)
-        self.tab_drill = ttk.Frame(self.tabs)
+        self.tab_discuss = ttk.Frame(self.tabs)
         self.tab_live = ttk.Frame(self.tabs)
+        self.tab_drill = ttk.Frame(self.tabs)
         self.tab_info = ttk.Frame(self.tabs)
 
         self.tabs.add(self.tab_play, text="Play & Coach")
+        self.tabs.add(self.tab_discuss, text="Discuss / Ask Coach")
+        self.tabs.add(self.tab_live, text="Vision / Screen Share")
         self.tabs.add(self.tab_drill, text="Review & Drill")
-        self.tabs.add(self.tab_live, text="Live Screen Coach")
         self.tabs.add(self.tab_info, text="Engine / UCI")
 
         self._build_play_tab()
-        self._build_drill_tab()
+        self._build_discuss_tab()
         self._build_live_tab()
+        self._build_drill_tab()
         self._build_info_tab()
 
     def _build_play_tab(self):
         left = tk.Frame(self.tab_play, bg=BG)
         left.pack(side="left", padx=(8, 6), pady=8)
 
-        # Eval bar
         eval_wrap = tk.Frame(left, bg=BG)
         eval_wrap.pack(side="left", fill="y", padx=(0, 8))
         self.eval_bar = tk.Canvas(eval_wrap, width=22, height=self.BOARD_SIZE,
@@ -340,7 +390,6 @@ class ChessCoachApp:
                                  font=("Consolas", 9, "bold"), width=5)
         self.lbl_eval.pack(pady=(4, 0))
 
-        # Main board canvas
         board_wrap = tk.Frame(left, bg=BG)
         board_wrap.pack(side="left")
         self.canvas = tk.Canvas(
@@ -350,55 +399,71 @@ class ChessCoachApp:
         self.canvas.pack()
         self.canvas.bind("<Button-1>", self._on_board_click)
 
-        # Right control panel
-        right = ttk.Frame(self.tab_play, style="Panel.TFrame", padding=12)
+        right = ttk.Frame(self.tab_play, style="Panel.TFrame", padding=11)
         right.pack(side="left", fill="both", expand=True, padx=(4, 8), pady=8)
 
-        ttk.Label(right, text="Game & Coach Controls", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(right, text="Engine Behavior & Elo", style="Title.TLabel").pack(anchor="w")
 
-        mode_row = ttk.Frame(right, style="Panel.TFrame")
-        mode_row.pack(fill="x", pady=(8, 4))
-        ttk.Label(mode_row, text="Play as:").pack(side="left", padx=(0, 6))
-        for val, label in (("white", "White"), ("black", "Black"), ("analysis", "Analysis")):
-            ttk.Radiobutton(mode_row, text=label, value=val, variable=self.var_mode,
-                            command=self._on_mode_change).pack(side="left", padx=4)
+        beh_row = ttk.Frame(right, style="Panel.TFrame")
+        beh_row.pack(fill="x", pady=(5, 3))
+        ttk.Label(beh_row, text="Behavior:").pack(side="left", padx=(0, 6))
+        self.cmb_behavior = ttk.Combobox(
+            beh_row, state="readonly", width=36,
+            values=[BEHAVIOR_LABELS[b] for b in BEHAVIORS],
+        )
+        self.cmb_behavior.current(BEHAVIORS.index(self.var_behavior.get()))
+        self.cmb_behavior.pack(side="left", fill="x", expand=True)
+        self.cmb_behavior.bind("<<ComboboxSelected>>", self._on_behavior_change)
 
-        preset_row = ttk.Frame(right, style="Panel.TFrame")
-        preset_row.pack(fill="x", pady=4)
-        ttk.Label(preset_row, text="Position:").pack(side="left", padx=(0, 6))
-        preset_box = ttk.Combobox(preset_row, textvariable=self.var_preset,
-                                  values=list(PRESETS.keys()), state="readonly", width=22)
-        preset_box.pack(side="left", fill="x", expand=True)
-        preset_box.bind("<<ComboboxSelected>>", lambda _e: self.new_game(PRESETS[self.var_preset.get()]))
+        preset_btns = ttk.Frame(right, style="Panel.TFrame")
+        preset_btns.pack(fill="x", pady=3)
+        for label, elo in ELO_PRESETS:
+            short = label.split()[0][:4]
+            ttk.Button(
+                preset_btns, text=f"{short} {elo}",
+                command=lambda e=elo: self._set_elo_preset(e),
+            ).pack(side="left", expand=True, fill="x", padx=1)
+        ttk.Button(preset_btns, text="MAX", command=self._set_elo_max).pack(side="left", padx=1)
 
-        # Strength slider
         strength_row = ttk.Frame(right, style="Panel.TFrame")
-        strength_row.pack(fill="x", pady=(8, 2))
+        strength_row.pack(fill="x", pady=(4, 0))
         ttk.Checkbutton(strength_row, text="Limit Elo:", variable=self.var_limit).pack(side="left")
-        self.lbl_elo = ttk.Label(strength_row, text=str(self.var_elo.get()),
+        self.lbl_elo = ttk.Label(strength_row, text=f"{self.var_elo.get()} Elo",
                                  font=("Consolas", 9, "bold"), foreground=ACCENT)
         self.lbl_elo.pack(side="right")
 
-        elo_scale = tk.Scale(
+        tk.Scale(
             right, from_=MIN_ELO, to=MAX_ELO, orient="horizontal",
             variable=self.var_elo, showvalue=False, bg=PANEL, fg=FG,
             troughcolor=PANEL_ALT, activebackground=ACCENT, highlightthickness=0,
-            command=lambda _v: self.lbl_elo.configure(text=str(self.var_elo.get())),
-        )
-        elo_scale.pack(fill="x", pady=(0, 6))
+            command=lambda _v: self.lbl_elo.configure(text=f"{self.var_elo.get()} Elo"),
+        ).pack(fill="x", pady=(0, 4))
+
+        mode_row = ttk.Frame(right, style="Panel.TFrame")
+        mode_row.pack(fill="x", pady=2)
+        ttk.Label(mode_row, text="Play as:").pack(side="left", padx=(0, 4))
+        for val, label in (("white", "White"), ("black", "Black"), ("analysis", "Study")):
+            ttk.Radiobutton(mode_row, text=label, value=val, variable=self.var_mode,
+                            command=self._on_mode_change).pack(side="left", padx=3)
+        preset_box = ttk.Combobox(mode_row, textvariable=self.var_preset,
+                                  values=list(PRESETS.keys()), state="readonly", width=18)
+        preset_box.pack(side="right")
+        preset_box.bind("<<ComboboxSelected>>", lambda _e: self.new_game(PRESETS[self.var_preset.get()]))
 
         opts_row = ttk.Frame(right, style="Panel.TFrame")
-        opts_row.pack(fill="x", pady=2)
+        opts_row.pack(fill="x", pady=3)
         ttk.Label(opts_row, text="Depth:").pack(side="left")
         tk.Spinbox(opts_row, from_=1, to=6, width=3, textvariable=self.var_depth,
                    bg=PANEL_ALT, fg=FG, buttonbackground=PANEL_ALT,
-                   relief="flat").pack(side="left", padx=(4, 12))
+                   relief="flat").pack(side="left", padx=(3, 8))
+        ttk.Checkbutton(opts_row, text="Book", variable=self.var_book).pack(side="left", padx=3)
         ttk.Checkbutton(opts_row, text="NNUE", variable=self.var_nnue,
-                        command=self._toggle_nnue).pack(side="left", padx=(0, 10))
-        ttk.Checkbutton(opts_row, text="Voice", variable=self.var_voice).pack(side="left")
+                        command=self._toggle_nnue).pack(side="left", padx=3)
+        ttk.Checkbutton(opts_row, text="Voice", variable=self.var_voice).pack(side="left", padx=3)
+        ttk.Checkbutton(opts_row, text="Hint arrow", variable=self.var_auto_hint).pack(side="left", padx=3)
 
         btn_row1 = ttk.Frame(right, style="Panel.TFrame")
-        btn_row1.pack(fill="x", pady=(10, 3))
+        btn_row1.pack(fill="x", pady=(6, 2))
         ttk.Button(btn_row1, text="New Game", style="Accent.TButton",
                    command=lambda: self.new_game(PRESETS[self.var_preset.get()])).pack(side="left", expand=True, fill="x", padx=2)
         ttk.Button(btn_row1, text="Hint", command=self._request_hint).pack(side="left", expand=True, fill="x", padx=2)
@@ -406,27 +471,157 @@ class ChessCoachApp:
         ttk.Button(btn_row1, text="Flip", command=self._flip_board).pack(side="left", expand=True, fill="x", padx=2)
 
         btn_row2 = ttk.Frame(right, style="Panel.TFrame")
-        btn_row2.pack(fill="x", pady=(2, 8))
+        btn_row2.pack(fill="x", pady=(2, 6))
+        ttk.Button(btn_row2, text="Ask Coach...", command=lambda: self.tabs.select(self.tab_discuss)).pack(side="left", expand=True, fill="x", padx=2)
         ttk.Button(btn_row2, text="Load FEN", command=self._load_fen_dialog).pack(side="left", expand=True, fill="x", padx=2)
         ttk.Button(btn_row2, text="Copy FEN", command=self._copy_fen).pack(side="left", expand=True, fill="x", padx=2)
         ttk.Button(btn_row2, text="Save PGN", command=self._save_pgn).pack(side="left", expand=True, fill="x", padx=2)
 
-        ttk.Label(right, text="Coach Feedback", style="Title.TLabel").pack(anchor="w", pady=(6, 2))
+        ttk.Label(right, text="Coach Feedback", style="Title.TLabel").pack(anchor="w", pady=(4, 2))
         self.txt_coach = tk.Text(
-            right, height=8, wrap="word", bg=PANEL_ALT, fg=FG,
+            right, height=7, wrap="word", bg=PANEL_ALT, fg=FG,
             relief="flat", font=("Segoe UI", 9), padx=8, pady=6,
-            insertbackground=ACCENT,
         )
-        self.txt_coach.pack(fill="x", pady=(0, 6))
+        self.txt_coach.pack(fill="x", pady=(0, 5))
         self.txt_coach.configure(state="disabled")
 
-        ttk.Label(right, text="Moves & PV", style="Muted.TLabel").pack(anchor="w")
+        ttk.Label(right, text="Moves, Opening & Top 3 Lines", style="Muted.TLabel").pack(anchor="w")
         self.txt_moves = tk.Text(
             right, height=6, wrap="word", bg=PANEL_ALT, fg=MUTED,
             relief="flat", font=("Consolas", 9), padx=8, pady=5,
         )
         self.txt_moves.pack(fill="both", expand=True)
         self.txt_moves.configure(state="disabled")
+
+    def _build_discuss_tab(self):
+        wrap = ttk.Frame(self.tab_discuss, style="Panel.TFrame", padding=14)
+        wrap.pack(fill="both", expand=True, padx=12, pady=12)
+
+        top = ttk.Frame(wrap, style="Panel.TFrame")
+        top.pack(fill="x")
+        ttk.Label(top, text="Discuss Position with Coach", style="Title.TLabel").pack(side="left")
+        ttk.Radiobutton(top, text="Play Board", value="play", variable=self.var_discuss_src).pack(side="right", padx=6)
+        ttk.Radiobutton(top, text="Screen-Shared Board", value="vision", variable=self.var_discuss_src).pack(side="right", padx=6)
+        ttk.Checkbutton(top, text="Speak reply", variable=self.var_discuss_speak).pack(side="right", padx=10)
+
+        llm_row = ttk.Frame(wrap, style="Panel.TFrame")
+        llm_row.pack(fill="x", pady=(6, 4))
+        ttk.Label(llm_row, text="Optional LLM URL:").pack(side="left")
+        ttk.Entry(llm_row, textvariable=self.var_llm_url, width=38).pack(side="left", padx=4)
+        ttk.Label(llm_row, text="Key:").pack(side="left")
+        ttk.Entry(llm_row, textvariable=self.var_llm_key, width=16, show="*").pack(side="left", padx=4)
+        ttk.Label(llm_row, text="(blank = instant offline engine coach)", style="Muted.TLabel").pack(side="left", padx=4)
+
+        self.txt_chat = tk.Text(
+            wrap, wrap="word", bg=PANEL_ALT, fg=FG,
+            relief="flat", font=("Segoe UI", 9), padx=10, pady=8,
+        )
+        self.txt_chat.pack(fill="both", expand=True, pady=(6, 6))
+        self._set_text(
+            self.txt_chat,
+            "Coach ready! Ask anything about the current board — e.g. 'best move?', "
+            "'top 3 lines', 'threats?', 'why was my last move bad?', 'what's the plan?'.\n"
+            "Works 100% offline. Optionally point LLM URL at FreeLLMAPI "
+            "(http://127.0.0.1:31415/v1/chat/completions) or Ollama for richer phrasing.\n",
+        )
+
+        chips = ttk.Frame(wrap, style="Panel.TFrame")
+        chips.pack(fill="x", pady=(0, 6))
+        for prompt in (
+            "Best move?",
+            "Top 3 lines",
+            "Threats & hanging?",
+            "Why was my last move bad?",
+            "Opening & plan",
+            "Who's winning?",
+        ):
+            ttk.Button(chips, text=prompt, command=lambda q=prompt: self._ask_coach(q)).pack(
+                side="left", expand=True, fill="x", padx=2,
+            )
+
+        inp = ttk.Frame(wrap, style="Panel.TFrame")
+        inp.pack(fill="x")
+        self.ent_chat = ttk.Entry(inp)
+        self.ent_chat.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.ent_chat.bind("<Return>", lambda _e: self._ask_coach())
+        ttk.Button(inp, text="Ask", style="Accent.TButton", command=self._ask_coach).pack(side="left")
+
+    def _build_live_tab(self):
+        wrap = ttk.Frame(self.tab_live, style="Panel.TFrame", padding=14)
+        wrap.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ttk.Label(wrap, text="Vision / Screen Share Coach (Zero-Dependency Win32 Capture)",
+                  style="Title.TLabel").pack(anchor="w")
+
+        grid = ttk.Frame(wrap, style="Panel.TFrame")
+        grid.pack(fill="x", pady=(6, 4))
+
+        ttk.Label(grid, text="Region (x,y,w,h):").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Entry(grid, textvariable=self.var_region, width=20).grid(row=0, column=1, sticky="w", padx=5)
+        ttk.Button(grid, text="Pick Region", style="Accent.TButton",
+                   command=self._pick_region).grid(row=0, column=2, sticky="w", padx=3)
+        ttk.Button(grid, text="Snap & Analyze", command=self._snap_once).grid(row=0, column=3, sticky="w", padx=3)
+        ttk.Button(grid, text="Calibrate from Screen", command=self._calibrate_from_screen).grid(row=0, column=4, sticky="w", padx=3)
+
+        ttk.Label(grid, text="Templates dir:").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Entry(grid, textvariable=self.var_templates, width=20).grid(row=1, column=1, sticky="w", padx=5)
+        ttk.Button(grid, text="Browse", command=self._browse_templates).grid(row=1, column=2, sticky="w", padx=3)
+        ttk.Button(grid, text="Calibrate from PNG", command=self._calibrate_dialog).grid(row=1, column=3, sticky="w", padx=3)
+        ttk.Button(grid, text="Send to Discuss", command=self._send_vision_to_discuss).grid(row=1, column=4, sticky="w", padx=3)
+
+        checks = ttk.Frame(wrap, style="Panel.TFrame")
+        checks.pack(fill="x", pady=5)
+        ttk.Checkbutton(checks, text="Click-through arrow overlay", variable=self.var_live_overlay).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(checks, text="Voice coaching", variable=self.var_live_voice).pack(side="left", padx=(0, 10))
+        ttk.Checkbutton(checks, text="Flipped", variable=self.var_live_flipped).pack(side="left", padx=(0, 10))
+        ttk.Label(checks, text="Castling:").pack(side="left")
+        ttk.Entry(checks, textvariable=self.var_live_castling, width=6).pack(side="left", padx=(3, 10))
+        ttk.Label(checks, text="Interval(s):").pack(side="left")
+        tk.Spinbox(checks, from_=0.2, to=5.0, increment=0.2, width=4,
+                   textvariable=self.var_live_interval, bg=PANEL_ALT, fg=FG,
+                   relief="flat").pack(side="left", padx=3)
+
+        ctrl = ttk.Frame(wrap, style="Panel.TFrame")
+        ctrl.pack(fill="x", pady=4)
+        self.btn_live_start = ttk.Button(ctrl, text="Start Screen Share Coach",
+                                         style="Accent.TButton", command=self._start_live)
+        self.btn_live_start.pack(side="left", padx=(0, 6))
+        self.btn_live_stop = ttk.Button(ctrl, text="Stop", state="disabled", command=self._stop_live)
+        self.btn_live_stop.pack(side="left", padx=(0, 12))
+        self.lbl_vision_info = ttk.Label(ctrl, text="No frame captured yet.", style="Muted.TLabel")
+        self.lbl_vision_info.pack(side="left")
+
+        # Side-by-side vision preview + recognized board
+        vis_row = ttk.Frame(wrap, style="Panel.TFrame")
+        vis_row.pack(fill="x", pady=6)
+
+        cap_box = ttk.Frame(vis_row, style="Panel.TFrame")
+        cap_box.pack(side="left", padx=(0, 14))
+        ttk.Label(cap_box, text="Captured Screen Region", style="Muted.TLabel").pack(anchor="w")
+        self.vision_canvas = tk.Canvas(
+            cap_box, width=self.VISION_SIZE, height=self.VISION_SIZE,
+            bg=PANEL_ALT, highlightthickness=1, highlightbackground=BORDER,
+        )
+        self.vision_canvas.pack()
+
+        rec_box = ttk.Frame(vis_row, style="Panel.TFrame")
+        rec_box.pack(side="left", padx=(0, 14))
+        ttk.Label(rec_box, text="Recognized Board + Best Arrow", style="Muted.TLabel").pack(anchor="w")
+        self.rec_canvas = tk.Canvas(
+            rec_box, width=self.VISION_SIZE, height=self.VISION_SIZE,
+            bg=PANEL_ALT, highlightthickness=1, highlightbackground=BORDER,
+        )
+        self.rec_canvas.pack()
+
+        log_box = ttk.Frame(vis_row, style="Panel.TFrame")
+        log_box.pack(side="left", fill="both", expand=True)
+        ttk.Label(log_box, text="Live Coaching Log", style="Muted.TLabel").pack(anchor="w")
+        self.txt_live = tk.Text(
+            log_box, height=15, wrap="word", bg=PANEL_ALT, fg=FG,
+            relief="flat", font=("Consolas", 9), padx=8, pady=6,
+        )
+        self.txt_live.pack(fill="both", expand=True)
+        self.txt_live.configure(state="disabled")
 
     def _build_drill_tab(self):
         left = tk.Frame(self.tab_drill, bg=BG)
@@ -442,7 +637,6 @@ class ChessCoachApp:
         right.pack(side="left", fill="both", expand=True, padx=(0, 12), pady=12)
 
         ttk.Label(right, text="Mistake Review & Interactive Drills", style="Title.TLabel").pack(anchor="w")
-
         jrow = ttk.Frame(right, style="Panel.TFrame")
         jrow.pack(fill="x", pady=(8, 4))
         ttk.Entry(jrow, textvariable=self.var_journal).pack(side="left", fill="x", expand=True, padx=(0, 4))
@@ -469,62 +663,6 @@ class ChessCoachApp:
         self.txt_drill.configure(state="disabled")
         _draw_board(self.drill_canvas, self._drill_board, self.DRILL_SIZE)
 
-    def _build_live_tab(self):
-        wrap = ttk.Frame(self.tab_live, style="Panel.TFrame", padding=16)
-        wrap.pack(fill="both", expand=True, padx=12, pady=12)
-
-        ttk.Label(wrap, text="Live Screen Coach (Local / Casual / Analysis)", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(
-            wrap,
-            text="Watches a screen region, auto-detects calibrated piece themes, "
-                 "draws click-through arrows, speaks tips, and journals mistakes.",
-            style="Muted.TLabel", wraplength=760,
-        ).pack(anchor="w", pady=(2, 10))
-
-        grid = ttk.Frame(wrap, style="Panel.TFrame")
-        grid.pack(fill="x", pady=4)
-
-        ttk.Label(grid, text="Board region (x,y,w,h):").grid(row=0, column=0, sticky="w", pady=4)
-        ttk.Entry(grid, textvariable=self.var_region, width=24).grid(row=0, column=1, sticky="w", padx=6)
-        ttk.Button(grid, text="Pick Region on Screen", style="Accent.TButton",
-                   command=self._pick_region).grid(row=0, column=2, sticky="w", padx=4)
-
-        ttk.Label(grid, text="Templates dir:").grid(row=1, column=0, sticky="w", pady=4)
-        ttk.Entry(grid, textvariable=self.var_templates, width=24).grid(row=1, column=1, sticky="w", padx=6)
-        ttk.Button(grid, text="Browse", command=self._browse_templates).grid(row=1, column=2, sticky="w", padx=4)
-        ttk.Button(grid, text="Calibrate Theme...", command=self._calibrate_dialog).grid(row=1, column=3, sticky="w", padx=4)
-
-        ttk.Label(grid, text="Castling / Depth / Interval:").grid(row=2, column=0, sticky="w", pady=4)
-        sub = ttk.Frame(grid, style="Panel.TFrame")
-        sub.grid(row=2, column=1, columnspan=2, sticky="w", padx=6)
-        ttk.Entry(sub, textvariable=self.var_live_castling, width=8).pack(side="left", padx=(0, 8))
-        tk.Spinbox(sub, from_=1, to=5, width=3, textvariable=self.var_live_depth,
-                   bg=PANEL_ALT, fg=FG, relief="flat").pack(side="left", padx=(0, 8))
-        tk.Spinbox(sub, from_=0.2, to=5.0, increment=0.2, width=5, textvariable=self.var_live_interval,
-                   bg=PANEL_ALT, fg=FG, relief="flat").pack(side="left")
-
-        checks = ttk.Frame(wrap, style="Panel.TFrame")
-        checks.pack(fill="x", pady=8)
-        ttk.Checkbutton(checks, text="Click-through arrow overlay", variable=self.var_live_overlay).pack(side="left", padx=(0, 14))
-        ttk.Checkbutton(checks, text="Voice coaching (TTS)", variable=self.var_live_voice).pack(side="left", padx=(0, 14))
-        ttk.Checkbutton(checks, text="Board flipped (Black at bottom)", variable=self.var_live_flipped).pack(side="left")
-
-        controls = ttk.Frame(wrap, style="Panel.TFrame")
-        controls.pack(fill="x", pady=6)
-        self.btn_live_start = ttk.Button(controls, text="Start Live Coach",
-                                         style="Accent.TButton", command=self._start_live)
-        self.btn_live_start.pack(side="left", padx=(0, 8))
-        self.btn_live_stop = ttk.Button(controls, text="Stop", state="disabled",
-                                        command=self._stop_live)
-        self.btn_live_stop.pack(side="left")
-
-        self.txt_live = tk.Text(
-            wrap, wrap="word", bg=PANEL_ALT, fg=FG,
-            relief="flat", font=("Consolas", 9), padx=8, pady=8,
-        )
-        self.txt_live.pack(fill="both", expand=True, pady=(10, 0))
-        self.txt_live.configure(state="disabled")
-
     def _build_info_tab(self):
         wrap = ttk.Frame(self.tab_info, style="Panel.TFrame", padding=16)
         wrap.pack(fill="both", expand=True, padx=12, pady=12)
@@ -541,7 +679,7 @@ class ChessCoachApp:
 
         btn_row = ttk.Frame(wrap, style="Panel.TFrame")
         btn_row.pack(fill="x")
-        ttk.Button(btn_row, text="Run Engine Self-Test (perft 3 + search 3)",
+        ttk.Button(btn_row, text="Run Engine Self-Test (perft 3 + search 4)",
                    style="Accent.TButton", command=self._run_selftest).pack(side="left", padx=(0, 8))
         ttk.Button(btn_row, text="Refresh Status", command=self._update_status_tab).pack(side="left")
 
@@ -559,8 +697,8 @@ class ChessCoachApp:
         widget.see("end")
         widget.configure(state="disabled")
 
-    def _say(self, text):
-        if self.var_voice.get():
+    def _say(self, text, force=False):
+        if force or self.var_voice.get():
             tts.speak(text, async_mode=True)
 
     def _refresh_board(self):
@@ -592,17 +730,54 @@ class ChessCoachApp:
         else:
             self.lbl_eval.configure(text=f"{self._last_eval_white / 100:+.1f}")
 
-    def _refresh_moves_box(self, pv_text=""):
+    def _refresh_moves_box(self, pv_text="", top3_text=""):
         lines = []
         for i in range(0, len(self.move_history), 2):
             num = i // 2 + 1
             w = self.move_history[i]
             b = self.move_history[i + 1] if i + 1 < len(self.move_history) else ""
             lines.append(f"{num}. {w} {b}".rstrip())
-        text = "  ".join(lines) if lines else "(no moves yet)"
+        parts = []
+        opening = book.opening_name(self.board)
+        if opening:
+            parts.append(f"Opening: {opening}")
+        parts.append("  ".join(lines) if lines else "(no moves yet)")
         if pv_text:
-            text += f"\n\nPV: {pv_text}"
-        self._set_text(self.txt_moves, text)
+            parts.append(f"PV: {pv_text}")
+        if top3_text:
+            parts.append(f"Top 3: {top3_text}")
+        self._set_text(self.txt_moves, "\n".join(parts))
+
+    # -- behavior / elo ------------------------------------------------
+
+    def _on_behavior_change(self, _event=None):
+        idx = self.cmb_behavior.current()
+        if 0 <= idx < len(BEHAVIORS):
+            b = BEHAVIORS[idx]
+            self.var_behavior.set(b)
+            if b == "punisher":
+                self.var_limit.set(False)
+            else:
+                self.var_limit.set(True)
+            self.lbl_status.configure(text=f"Behavior: {b}")
+
+    def _set_elo_preset(self, elo):
+        self.var_limit.set(True)
+        self.var_elo.set(elo)
+        self.lbl_elo.configure(text=f"{elo} Elo")
+        self.lbl_status.configure(text=f"Strength set to {elo} Elo ({self.var_behavior.get()})")
+
+    def _set_elo_max(self):
+        self.var_limit.set(False)
+        self.var_elo.set(MAX_ELO)
+        self.lbl_elo.configure(text="MAX")
+        self.lbl_status.configure(text="Full engine strength (no deliberate mistakes)")
+
+    def _current_strength(self):
+        behavior = self.var_behavior.get()
+        if not self.var_limit.get() and behavior in ("normal", "punisher"):
+            return None
+        return from_elo(self.var_elo.get(), behavior)
 
     # -- play & coach --------------------------------------------------
 
@@ -623,8 +798,13 @@ class ChessCoachApp:
         self.arrows = []
         self._pending_best = (None, 0)
         self._last_eval_white = 0
+        self._last_feedback = ""
         self.var_flipped.set(self.var_mode.get() == "black")
-        self._set_text(self.txt_coach, "New game ready. Make your move — I'll score and explain every swing.")
+        self._set_text(
+            self.txt_coach,
+            f"New game ({self.var_behavior.get()}, "
+            f"{self.var_elo.get() if self.var_limit.get() else 'MAX'} Elo). Make your move!",
+        )
         self._refresh_board()
         if self._is_engine_turn():
             self._start_engine_move()
@@ -657,7 +837,7 @@ class ChessCoachApp:
                 messagebox.showerror("NNUE Error", str(error))
         else:
             nnue.clear()
-            self.lbl_status.configure(text="Handcrafted eval active")
+            self.lbl_status.configure(text="Handcrafted tapered eval active")
         self._update_status_tab()
 
     def _flip_board(self):
@@ -687,27 +867,21 @@ class ChessCoachApp:
         ent = ttk.Entry(win, textvariable=var, width=62)
         ent.pack(padx=10, pady=4)
         ent.focus_set()
-
-        def apply():
-            self.new_game(var.get().strip())
-            win.destroy()
-
-        ttk.Button(win, text="Load", style="Accent.TButton", command=apply).pack(pady=10)
+        ttk.Button(win, text="Load", style="Accent.TButton",
+                   command=lambda: (self.new_game(var.get().strip()), win.destroy())).pack(pady=10)
 
     def _copy_fen(self):
-        fen = self.board.to_fen()
         self.root.clipboard_clear()
-        self.root.clipboard_append(fen)
+        self.root.clipboard_append(self.board.to_fen())
         self.lbl_status.configure(text="FEN copied to clipboard")
 
     def _save_pgn(self):
         path = filedialog.asksaveasfilename(
             defaultextension=".pgn", filetypes=[("PGN files", "*.pgn"), ("All files", "*.*")]
         )
-        if not path:
-            return
-        Path(path).write_text(_export_pgn(self.move_history, self.start_fen), encoding="utf-8")
-        self.lbl_status.configure(text=f"Saved PGN: {Path(path).name}")
+        if path:
+            Path(path).write_text(_export_pgn(self.move_history, self.start_fen), encoding="utf-8")
+            self.lbl_status.configure(text=f"Saved PGN: {Path(path).name}")
 
     def _pick_promotion(self):
         win = tk.Toplevel(self.root)
@@ -717,21 +891,19 @@ class ChessCoachApp:
         win.grab_set()
         choice = {"p": "Q"}
         for code, name in (("Q", "Queen"), ("R", "Rook"), ("B", "Bishop"), ("N", "Knight")):
-            ttk.Button(win, text=name, command=lambda c=code: (choice.__setitem__("p", c), win.destroy())).pack(
-                side="left", padx=6, pady=12
+            ttk.Button(win, text=name,
+                       command=lambda c=code: (choice.__setitem__("p", c), win.destroy())).pack(
+                side="left", padx=6, pady=12,
             )
         self.root.wait_window(win)
         return choice["p"]
 
     def _on_board_click(self, event):
-        if self.thinking:
-            return
-        if self._is_engine_turn():
+        if self.thinking or self._is_engine_turn():
             return
         sq = _square_at(event.x, event.y, self.BOARD_SIZE, self.var_flipped.get())
         if sq is None:
             return
-
         legal = generate_legal_moves(self.board)
         if self.selected_sq is not None:
             matches = [m for m in legal if m.from_sq == self.selected_sq and m.to_sq == sq]
@@ -742,7 +914,6 @@ class ChessCoachApp:
                     chosen = next((m for m in matches if m.promo == promo), matches[0])
                 self._play_human_move(chosen)
                 return
-
         piece = self.board.squares[sq]
         if piece is not None and piece_color(piece) == self.board.side_to_move:
             self.selected_sq = sq
@@ -753,7 +924,6 @@ class ChessCoachApp:
         self._refresh_board()
 
     def _seed_analysis(self):
-        """Quietly compute best move for the current turn so player moves can be scored."""
         if not generate_legal_moves(self.board):
             self._handle_game_over()
             return
@@ -761,7 +931,7 @@ class ChessCoachApp:
         depth = max(1, min(4, self.var_depth.get()))
 
         def worker():
-            res = search(Board(fen), max_depth=depth, tt=self.tt)
+            res = search(Board(fen), max_depth=depth, tt=self.tt, exact_root=True)
             self.root.after(0, lambda: self._on_seed_done(fen, res))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -773,8 +943,9 @@ class ChessCoachApp:
         white_score = res.score if self.board.side_to_move == WHITE else -res.score
         self._last_eval_white = white_score
         self._draw_eval_bar()
-        if res.pv:
-            self._refresh_moves_box(" ".join(str(m) for m in res.pv))
+        pv = " ".join(str(m) for m in res.pv) if res.pv else ""
+        top3 = "  |  ".join(f"{mv} ({score_to_uci(sc)})" for sc, mv in res.root_scores[:3])
+        self._refresh_moves_box(pv, top3)
 
     def _play_human_move(self, move: Move):
         prev_board = Board(self.board.to_fen())
@@ -788,8 +959,6 @@ class ChessCoachApp:
         self.legal_targets = []
         self.arrows = []
         self._refresh_board()
-
-        # Score the player's move in the background and show coaching feedback.
         self._score_and_reply(prev_board, prev_fen, move, prev_best, prev_score)
 
     def _score_and_reply(self, prev_board, prev_fen, played, prev_best, prev_score):
@@ -801,46 +970,48 @@ class ChessCoachApp:
         self._stop_event = threading.Event()
         stop_ev = self._stop_event
         depth = max(1, min(6, self.var_depth.get()))
-        limit = self.var_limit.get()
-        elo = self.var_elo.get()
+        strength = self._current_strength()
         engine_turn = self._is_engine_turn()
+        use_book = self.var_book.get()
         cur_fen = self.board.to_fen()
-
         self.lbl_status.configure(text="Analyzing...")
 
         def worker():
-            strength = from_elo(elo) if (engine_turn and limit) else None
-            # Search once for coaching accuracy (full depth), plus strength-limited choice if needed.
-            coach_res = search(Board(cur_fen), max_depth=depth, stop_event=stop_ev, tt=self.tt)
+            coach_res = search(Board(cur_fen), max_depth=depth, stop_event=stop_ev,
+                               tt=self.tt, exact_root=True)
             play_res = coach_res
-            if engine_turn and strength is not None:
+            if engine_turn:
                 play_res = search(
                     Board(cur_fen), max_depth=depth, stop_event=stop_ev,
-                    tt=self.tt, strength=strength, rng=self.rng, exact_root=True,
+                    tt=self.tt, strength=strength, rng=self.rng,
+                    exact_root=True, use_book=use_book,
                 )
             self.root.after(0, lambda: self._finish_turn(
                 prev_board, prev_fen, played, prev_best, prev_score,
-                coach_res, play_res, engine_turn, elo if strength else None,
+                coach_res, play_res, engine_turn, strength,
             ))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _finish_turn(self, prev_board, prev_fen, played, prev_best, prev_score,
-                     coach_res, play_res, engine_turn, active_elo):
+                     coach_res, play_res, engine_turn, strength):
         self.thinking = False
         lines = []
 
-        # 1. Explain the player's move.
         loss = 0
         if prev_best is not None and abs(prev_score) < MATE_THRESHOLD and abs(coach_res.score) < MATE_THRESHOLD:
             loss = max(0, prev_score + coach_res.score)
             if str(played) == str(prev_best):
-                lines.append(f"✓ Good move: {played} matched the engine's top choice.")
+                msg = f"✓ Good move: {played} matched the engine's top choice."
+                lines.append(msg)
+                self._last_feedback = msg
             elif loss >= MISTAKE_THRESHOLD:
                 explanation = explain_mistake(prev_board, played, prev_best, loss)
                 tag = "✗ " if loss >= BLUNDER_THRESHOLD else "! "
                 lines.append(tag + explanation)
-                self.arrows = [Arrow(prev_best.from_sq, prev_best.to_sq, color=GOOD)]
+                self._last_feedback = explanation
+                if self.var_auto_hint.get():
+                    self.arrows = [Arrow(prev_best.from_sq, prev_best.to_sq, color=GOOD)]
                 try:
                     _append_journal(self.var_journal.get(), {
                         "fen": prev_fen,
@@ -852,9 +1023,10 @@ class ChessCoachApp:
                     pass
                 self._say(explanation)
             else:
-                lines.append(f"• {played} played (eval diff {loss / 100:.1f} pawns). Engine preferred {prev_best}.")
+                msg = f"• {played} played (eval diff {loss / 100:.1f} pawns). Best was {prev_best}."
+                lines.append(msg)
+                self._last_feedback = msg
 
-        # 2. If engine's turn, make the move (and explain any deliberate Elo mistake!).
         if engine_turn and play_res.best_move is not None:
             best_for_engine = play_res.root_scores[0] if play_res.root_scores else (coach_res.score, coach_res.best_move)
             eng_move = play_res.best_move
@@ -863,12 +1035,15 @@ class ChessCoachApp:
             self.move_history.append(str(eng_move))
             self.last_move = eng_move
 
-            if active_elo is not None and best_for_engine[1] is not None and str(eng_move) != str(best_for_engine[1]):
+            if strength is not None and best_for_engine[1] is not None and str(eng_move) != str(best_for_engine[1]):
                 eng_loss = max(0, best_for_engine[0] - play_res.score)
                 msg = explain_mistake(eng_board_before, eng_move, best_for_engine[1], eng_loss)
-                lines.append(f"🤖 Engine (Elo {active_elo}) slipped on purpose: {msg}")
+                lines.append(f"🤖 Engine ({strength.behavior}, {strength.elo} Elo) slipped on purpose: {msg}")
+                if strength.behavior == "teacher":
+                    self._say(f"I played {eng_move} — try to spot my mistake!")
             else:
-                lines.append(f"🤖 Engine played {eng_move} ({score_to_uci(play_res.score)}).")
+                tag = f"{strength.behavior}, {strength.elo} Elo" if strength else "MAX"
+                lines.append(f"🤖 Engine ({tag}) played {eng_move} ({score_to_uci(play_res.score)}).")
 
             self._pending_best = (None, 0)
             self._seed_analysis()
@@ -879,8 +1054,9 @@ class ChessCoachApp:
 
         self._set_text(self.txt_coach, "\n\n".join(lines) or f"Moved {played}.")
         self._refresh_board()
-        if coach_res.pv:
-            self._refresh_moves_box(" ".join(str(m) for m in coach_res.pv))
+        pv = " ".join(str(m) for m in coach_res.pv) if coach_res.pv else ""
+        top3 = "  |  ".join(f"{mv} ({score_to_uci(sc)})" for sc, mv in coach_res.root_scores[:3])
+        self._refresh_moves_box(pv, top3)
 
         if not generate_legal_moves(self.board):
             self._handle_game_over()
@@ -894,13 +1070,15 @@ class ChessCoachApp:
         self.thinking = True
         self._stop_event = threading.Event()
         depth = max(1, min(6, self.var_depth.get()))
-        strength = from_elo(self.var_elo.get()) if self.var_limit.get() else None
+        strength = self._current_strength()
+        use_book = self.var_book.get()
         fen = self.board.to_fen()
         self.lbl_status.configure(text="Engine thinking...")
 
         def worker():
             res = search(Board(fen), max_depth=depth, stop_event=self._stop_event,
-                         tt=self.tt, strength=strength, rng=self.rng, exact_root=strength is not None)
+                         tt=self.tt, strength=strength, rng=self.rng,
+                         exact_root=True, use_book=use_book)
             self.root.after(0, lambda: self._on_engine_move(fen, res, strength))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -912,11 +1090,10 @@ class ChessCoachApp:
         self.board.make_move(res.best_move)
         self.move_history.append(str(res.best_move))
         self.last_move = res.best_move
-        self._set_text(self.txt_coach, f"🤖 Engine played {res.best_move} ({score_to_uci(res.score)}).")
+        tag = f"{strength.behavior}, {strength.elo} Elo" if strength else "MAX"
+        self._set_text(self.txt_coach, f"🤖 Engine ({tag}) played {res.best_move} ({score_to_uci(res.score)}).")
         self._refresh_board()
         self._seed_analysis()
-        side = "White" if self.board.side_to_move == WHITE else "Black"
-        self.lbl_status.configure(text=f"{side} to move")
 
     def _request_hint(self):
         if self.thinking or not generate_legal_moves(self.board):
@@ -926,7 +1103,7 @@ class ChessCoachApp:
         self.lbl_status.configure(text="Finding best move...")
 
         def worker():
-            res = search(Board(fen), max_depth=depth, tt=self.tt)
+            res = search(Board(fen), max_depth=depth, tt=self.tt, exact_root=True)
             self.root.after(0, lambda: self._show_hint(fen, res))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -936,12 +1113,11 @@ class ChessCoachApp:
             return
         self.arrows = [Arrow(res.best_move.from_sq, res.best_move.to_sq, color=GOOD)]
         pv = " ".join(str(m) for m in res.pv) if res.pv else str(res.best_move)
-        msg = f"Hint: {res.best_move} ({score_to_uci(res.score)})\nLine: {pv}"
-        self._set_text(self.txt_coach, msg)
+        top3 = "  |  ".join(f"{mv} ({score_to_uci(sc)})" for sc, mv in res.root_scores[:3])
+        self._set_text(self.txt_coach, f"Hint: {res.best_move} ({score_to_uci(res.score)})\nPV: {pv}\nTop 3: {top3}")
         self._refresh_board()
-        self._refresh_moves_box(pv)
+        self._refresh_moves_box(pv, top3)
         self._say(f"Try {res.best_move}")
-        self.lbl_status.configure(text=f"Hint: {res.best_move}")
 
     def _handle_game_over(self):
         if self.board.in_check(self.board.side_to_move):
@@ -952,6 +1128,247 @@ class ChessCoachApp:
         self.lbl_status.configure(text=msg)
         self._append_text(self.txt_coach, "\n" + msg)
         self._say(msg)
+
+    # -- discuss / ask coach -------------------------------------------
+
+    def _ask_coach(self, preset_q=None):
+        question = preset_q if preset_q is not None else self.ent_chat.get().strip()
+        if not question:
+            return
+        if preset_q is None:
+            self.ent_chat.delete(0, "end")
+
+        src = self.var_discuss_src.get()
+        if src == "vision" and self._vision_board is not None:
+            target_board = Board(self._vision_board.to_fen())
+            label = "Vision"
+        else:
+            target_board = Board(self.board.to_fen())
+            label = "Play"
+
+        self._append_text(self.txt_chat, f"\nYou ({label}): {question}")
+        depth = max(1, min(4, self.var_depth.get()))
+        llm_url = self.var_llm_url.get().strip()
+        api_key = self.var_llm_key.get().strip()
+        model = self.var_llm_model.get().strip() or "auto"
+        last_fb = self._last_feedback
+
+        def worker():
+            reply, _facts, mode = discuss(
+                target_board, question, depth=depth, tt=self.tt,
+                last_feedback=last_fb, llm_url=llm_url, api_key=api_key, model=model,
+            )
+            self.root.after(0, lambda: self._on_discuss_reply(reply, mode))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_discuss_reply(self, reply, mode):
+        tag = "Coach (LLM)" if mode == "llm" else "Coach (Engine)"
+        self._append_text(self.txt_chat, f"{tag}: {reply}")
+        if self.var_discuss_speak.get():
+            tts.speak(reply, async_mode=True)
+
+    # -- vision / screen share -----------------------------------------
+
+    def _pick_region(self):
+        self.root.withdraw()
+        try:
+            region = select_region()
+        finally:
+            self.root.deiconify()
+        if region is not None:
+            x, y, w, h = region
+            self.var_region.set(f"{x},{y},{w},{h}")
+            self._append_text(self.txt_live, f"Selected region: {x},{y},{w},{h}")
+
+    def _browse_templates(self):
+        path = filedialog.askdirectory()
+        if path:
+            self.var_templates.set(path)
+
+    def _show_vision_frame(self, image, rec_board=None, best_move=None, theme=None, conf=None):
+        try:
+            self._preview_photo = _image_to_ppm_photo(image, max_size=self.VISION_SIZE)
+            self.vision_canvas.delete("all")
+            self.vision_canvas.create_image(
+                self.VISION_SIZE // 2, self.VISION_SIZE // 2,
+                image=self._preview_photo,
+            )
+        except Exception:
+            pass
+        if rec_board is not None:
+            self._vision_board = rec_board
+            arrows = [Arrow(best_move.from_sq, best_move.to_sq, color=GOOD)] if best_move else []
+            _draw_board(self.rec_canvas, rec_board, self.VISION_SIZE,
+                        flipped=self.var_live_flipped.get(), arrows=arrows)
+        info_bits = []
+        if theme:
+            info_bits.append(f"Theme: {theme}")
+        if conf is not None:
+            info_bits.append(f"Conf: {conf * 100:.0f}%")
+        if best_move is not None:
+            info_bits.append(f"Best: {best_move}")
+        if info_bits:
+            self.lbl_vision_info.configure(text="  |  ".join(info_bits))
+
+    def _snap_once(self):
+        try:
+            x, y, w, h = (int(p) for p in self.var_region.get().split(","))
+        except ValueError:
+            messagebox.showerror("Region missing", "Click 'Pick Region' first.")
+            return
+        frame = capture_region(x, y, w, h)
+        self._show_vision_frame(frame)
+        try:
+            templates = load_templates(self.var_templates.get())
+            rec = recognize(
+                frame, templates,
+                flipped=self.var_live_flipped.get(),
+                castling=self.var_live_castling.get().strip() or "-",
+            )
+            board = Board(rec.fen)
+            res = search(board, max_depth=max(1, self.var_live_depth.get()), tt=self.tt)
+            confs = [c for c in rec.confidences if c is not None] if hasattr(rec, "confidences") else []
+            avg_conf = (sum(confs) / len(confs)) if confs else None
+            self._show_vision_frame(frame, board, res.best_move, getattr(rec, "theme", None), avg_conf)
+            msg = f"FEN: {rec.fen} | Best: {res.best_move} ({score_to_uci(res.score)})"
+            self._append_text(self.txt_live, msg)
+            if self.var_live_voice.get() and res.best_move:
+                tts.speak(f"Best move is {res.best_move}", async_mode=True)
+        except Exception as error:
+            self._append_text(self.txt_live, f"Captured! (Calibrate a theme to recognize pieces: {error})")
+
+    def _send_vision_to_discuss(self):
+        if self._vision_board is None:
+            messagebox.showinfo("No frame yet", "Click 'Snap & Analyze' or start Live Coach first.")
+            return
+        self.var_discuss_src.set("vision")
+        self.tabs.select(self.tab_discuss)
+        self._ask_coach("Best move?")
+
+    def _calibrate_from_screen(self):
+        try:
+            x, y, w, h = (int(p) for p in self.var_region.get().split(","))
+        except ValueError:
+            messagebox.showerror("Region missing", "Click 'Pick Region' around the board first.")
+            return
+        frame = capture_region(x, y, w, h)
+        self._show_vision_frame(frame)
+        self._open_calibrate_modal(frame)
+
+    def _calibrate_dialog(self):
+        img_path = filedialog.askopenfilename(
+            title="Select a PNG screenshot of a known board position",
+            filetypes=[("PNG images", "*.png")],
+        )
+        if img_path:
+            self._open_calibrate_modal(load_png(img_path))
+
+    def _open_calibrate_modal(self, image):
+        win = tk.Toplevel(self.root)
+        win.title("Calibrate Piece Theme")
+        win.configure(bg=PANEL)
+        var_theme = tk.StringVar(value="custom")
+        var_fen = tk.StringVar(value=Board.START_FEN)
+        ttk.Label(win, text="Theme name:").pack(anchor="w", padx=10, pady=(10, 2))
+        ttk.Entry(win, textvariable=var_theme, width=30).pack(anchor="w", padx=10)
+        ttk.Label(win, text="FEN shown in screenshot:").pack(anchor="w", padx=10, pady=(8, 2))
+        ttk.Entry(win, textvariable=var_fen, width=60).pack(anchor="w", padx=10)
+
+        def run():
+            try:
+                saved = calibrate(
+                    image, var_fen.get().strip(),
+                    self.var_templates.get(), theme=var_theme.get().strip(),
+                    flipped=self.var_live_flipped.get(),
+                )
+                self._append_text(
+                    self.txt_live,
+                    f"Calibrated {sum(saved.values())} templates -> {self.var_templates.get()}/{var_theme.get()}",
+                )
+                win.destroy()
+            except Exception as error:
+                messagebox.showerror("Calibration failed", str(error))
+
+        ttk.Button(win, text="Extract Templates", style="Accent.TButton", command=run).pack(pady=10)
+
+    def _start_live(self):
+        if self._live_thread is not None and self._live_thread.is_alive():
+            return
+        try:
+            x, y, w, h = (int(p) for p in self.var_region.get().split(","))
+        except ValueError:
+            messagebox.showerror("Region missing", "Click 'Pick Region' or enter x,y,w,h.")
+            return
+        try:
+            templates = load_templates(self.var_templates.get())
+        except Exception as error:
+            messagebox.showerror("Templates missing", f"Calibrate a theme first: {error}")
+            return
+
+        self._live_stop = threading.Event()
+        stop_ev = self._live_stop
+        coach = LiveCoach(
+            templates,
+            flipped=self.var_live_flipped.get(),
+            castling=self.var_live_castling.get().strip() or "-",
+            depth=max(1, self.var_live_depth.get()),
+        )
+        interval = max(0.2, float(self.var_live_interval.get()))
+        journal_path = self.var_journal.get()
+        use_voice = self.var_live_voice.get()
+
+        overlay = None
+        if self.var_live_overlay.get():
+            overlay = Overlay((x, y, x + w, y + h), flipped=self.var_live_flipped.get(), parent=self.root)
+            self._overlay = overlay
+            overlay.run()
+
+        self.btn_live_start.configure(state="disabled")
+        self.btn_live_stop.configure(state="normal")
+        self._append_text(self.txt_live, f"Live screen share active: {w}x{h} at ({x},{y}) ...")
+
+        def worker():
+            try:
+                while not stop_ev.is_set():
+                    frame = capture_region(x, y, w, h)
+                    result = coach.on_image(frame)
+                    if result is not None:
+                        if overlay is not None and result.best is not None:
+                            overlay.set_arrows([Arrow(result.best.from_sq, result.best.to_sq, color=GOOD)])
+                        if use_voice:
+                            tts.speak(result.tip, async_mode=True)
+                        b_copy = Board(result.fen)
+                        self.root.after(
+                            0,
+                            lambda f=frame, b=b_copy, r=result: (
+                                self._show_vision_frame(f, b, r.best),
+                                self._append_text(self.txt_live, r.tip),
+                            ),
+                        )
+                    else:
+                        self.root.after(0, lambda f=frame: self._show_vision_frame(f))
+                    stop_ev.wait(interval)
+            except Exception as error:
+                self.root.after(0, lambda e=error: self._append_text(self.txt_live, f"ERROR: {e}"))
+            finally:
+                coach.save_journal(journal_path)
+                if overlay is not None:
+                    overlay.close()
+                self.root.after(0, lambda: self._on_live_stopped(journal_path, len(coach.journal)))
+
+        self._live_thread = threading.Thread(target=worker, daemon=True).start()
+
+    def _stop_live(self):
+        self._live_stop.set()
+        if self._overlay is not None:
+            self._overlay.close()
+            self._overlay = None
+
+    def _on_live_stopped(self, journal_path, count):
+        self.btn_live_start.configure(state="normal")
+        self.btn_live_stop.configure(state="disabled")
+        self._append_text(self.txt_live, f"Stopped. Saved {count} mistake(s) -> {journal_path}")
 
     # -- review & drill ------------------------------------------------
 
@@ -980,7 +1397,6 @@ class ChessCoachApp:
         self._drill_score = 0
         if not self._drill_plan:
             self.lbl_drill_status.configure(text="No mistakes recorded yet — play a game first!")
-            self._set_text(self.txt_drill, "Play a game in 'Play & Coach' or run 'Live Screen Coach' to build your mistake journal.")
             return
         info = summarize(self._drill_plan)
         summary_lines = [
@@ -1004,15 +1420,13 @@ class ChessCoachApp:
         self._drill_arrows = []
         side = "White" if self._drill_board.side_to_move == WHITE else "Black"
         self.lbl_drill_status.configure(
-            text=f"Drill {self._drill_index + 1}/{len(self._drill_plan)}  ({side} to move)  |  Score: {self._drill_score}"
+            text=f"Drill {self._drill_index + 1}/{len(self._drill_plan)} ({side}) | Score: {self._drill_score}"
         )
-        _draw_board(self.drill_canvas, self._drill_board, self.DRILL_SIZE,
-                    flipped=(side == "Black"))
+        _draw_board(self.drill_canvas, self._drill_board, self.DRILL_SIZE, flipped=(side == "Black"))
 
     def _on_drill_click(self, event):
         if not self._drill_plan or self._drill_index >= len(self._drill_plan):
             return
-        entry = self._drill_plan[self._drill_index]
         flipped = self._drill_board.side_to_move == BLACK
         sq = _square_at(event.x, event.y, self.DRILL_SIZE, flipped)
         if sq is None:
@@ -1053,14 +1467,11 @@ class ChessCoachApp:
             self._append_text(self.txt_drill, f"\n✓ Correct! {entry.best} — {entry.lesson}")
             self._drill_arrows = [Arrow(move.from_sq, move.to_sq, color=GOOD)]
         else:
-            self._append_text(self.txt_drill, f"\n✗ You played {move}. Best was {entry.best}: {entry.lesson}")
+            self._append_text(self.txt_drill, f"\n✗ Played {move}. Best was {entry.best}: {entry.lesson}")
             best = parse_friendly_move(self._drill_board, entry.best)
             self._drill_arrows = [Arrow(best.from_sq, best.to_sq, color=GOOD)] if best else []
         _draw_board(self.drill_canvas, self._drill_board, self.DRILL_SIZE,
                     flipped=flipped, arrows=self._drill_arrows)
-        self.lbl_drill_status.configure(
-            text=f"Drill {self._drill_index + 1}/{len(self._drill_plan)}  |  Score: {self._drill_score}"
-        )
 
     def _next_drill(self):
         if self._drill_index + 1 < len(self._drill_plan):
@@ -1070,153 +1481,30 @@ class ChessCoachApp:
             self._drill_index = len(self._drill_plan)
             self._show_drill()
 
-    # -- live screen coach ---------------------------------------------
-
-    def _pick_region(self):
-        self.root.withdraw()
-        try:
-            region = select_region()
-        finally:
-            self.root.deiconify()
-        if region is not None:
-            x, y, w, h = region
-            self.var_region.set(f"{x},{y},{w},{h}")
-            self._append_text(self.txt_live, f"Selected region: {x},{y},{w},{h}")
-
-    def _browse_templates(self):
-        path = filedialog.askdirectory()
-        if path:
-            self.var_templates.set(path)
-
-    def _calibrate_dialog(self):
-        img_path = filedialog.askopenfilename(
-            title="Select a PNG screenshot of a known board position",
-            filetypes=[("PNG images", "*.png")],
-        )
-        if not img_path:
-            return
-        win = tk.Toplevel(self.root)
-        win.title("Calibrate Piece Theme")
-        win.configure(bg=PANEL)
-        var_theme = tk.StringVar(value="custom")
-        var_fen = tk.StringVar(value=Board.START_FEN)
-        ttk.Label(win, text="Theme name:").pack(anchor="w", padx=10, pady=(10, 2))
-        ttk.Entry(win, textvariable=var_theme, width=30).pack(anchor="w", padx=10)
-        ttk.Label(win, text="FEN shown in screenshot:").pack(anchor="w", padx=10, pady=(8, 2))
-        ttk.Entry(win, textvariable=var_fen, width=60).pack(anchor="w", padx=10)
-
-        def run():
-            try:
-                saved = calibrate(
-                    load_png(img_path), var_fen.get().strip(),
-                    self.var_templates.get(), theme=var_theme.get().strip(),
-                    flipped=self.var_live_flipped.get(),
-                )
-                self._append_text(self.txt_live, f"Calibrated {sum(saved.values())} templates -> {self.var_templates.get()}/{var_theme.get()}")
-                win.destroy()
-            except Exception as error:
-                messagebox.showerror("Calibration failed", str(error))
-
-        ttk.Button(win, text="Extract Templates", style="Accent.TButton", command=run).pack(pady=10)
-
-    def _start_live(self):
-        if self._live_thread is not None and self._live_thread.is_alive():
-            return
-        try:
-            x, y, w, h = (int(p) for p in self.var_region.get().split(","))
-        except ValueError:
-            messagebox.showerror("Region missing", "Click 'Pick Region on Screen' or enter x,y,w,h.")
-            return
-        try:
-            templates = load_templates(self.var_templates.get())
-        except Exception as error:
-            messagebox.showerror("Templates missing", f"Calibrate a theme first: {error}")
-            return
-
-        self._live_stop = threading.Event()
-        stop_ev = self._live_stop
-        coach = LiveCoach(
-            templates,
-            flipped=self.var_live_flipped.get(),
-            castling=self.var_live_castling.get().strip() or "-",
-            depth=self.var_live_depth.get(),
-        )
-        interval = max(0.2, float(self.var_live_interval.get()))
-        journal_path = self.var_journal.get()
-        use_voice = self.var_live_voice.get()
-
-        overlay = None
-        if self.var_live_overlay.get():
-            overlay = Overlay((x, y, x + w, y + h), flipped=self.var_live_flipped.get(), parent=self.root)
-            self._overlay = overlay
-            overlay.run()
-
-        self.btn_live_start.configure(state="disabled")
-        self.btn_live_stop.configure(state="normal")
-        self._append_text(self.txt_live, f"Watching {w}x{h} at ({x},{y}) ...")
-
-        def worker():
-            try:
-                while not stop_ev.is_set():
-                    frame = capture_region(x, y, w, h)
-                    result = coach.on_image(frame)
-                    if result is not None:
-                        if overlay is not None and result.best is not None:
-                            overlay.set_arrows([Arrow(result.best.from_sq, result.best.to_sq, color=GOOD)])
-                        if use_voice:
-                            tts.speak(result.tip, async_mode=True)
-                        self.root.after(0, lambda r=result: self._append_text(self.txt_live, r.tip))
-                    stop_ev.wait(interval)
-            except Exception as error:
-                self.root.after(0, lambda e=error: self._append_text(self.txt_live, f"ERROR: {e}"))
-            finally:
-                coach.save_journal(journal_path)
-                if overlay is not None:
-                    overlay.close()
-                self.root.after(0, lambda: self._on_live_stopped(journal_path, len(coach.journal)))
-
-        self._live_thread = threading.Thread(target=worker, daemon=True)
-        self._live_thread.start()
-
-    def _stop_live(self):
-        self._live_stop.set()
-        if self._overlay is not None:
-            self._overlay.close()
-            self._overlay = None
-
-    def _on_live_stopped(self, journal_path, count):
-        self.btn_live_start.configure(state="normal")
-        self.btn_live_stop.configure(state="disabled")
-        self._append_text(self.txt_live, f"Stopped. Saved {count} mistake(s) -> {journal_path}")
-
     # -- info tab ------------------------------------------------------
 
     def _update_status_tab(self):
         ns = nnue.status()
         jpath = Path(self.var_journal.get())
-        jlines = 0
-        if jpath.exists():
-            jlines = sum(1 for ln in jpath.read_text(encoding="utf-8").splitlines() if ln.strip())
+        jlines = sum(1 for ln in jpath.read_text(encoding="utf-8").splitlines() if ln.strip()) if jpath.exists() else 0
         voice = tts.choose_backend() or "printed fallback"
         lines = [
             f"Engine:          {ENGINE_NAME} {ENGINE_VERSION}",
-            f"NNUE loaded:     {ns['loaded']} (backend={ns['backend'] or 'none'}, path={ns['path'] or '-'})",
-            f"Built-in net:    {nnue.resolve_resource(DEFAULT_NNUE)} (exists={nnue.resolve_resource(DEFAULT_NNUE).exists()})",
+            f"NNUE loaded:     {ns['loaded']} (backend={ns['backend'] or 'none'})",
             f"Voice backend:   {voice}",
+            f"Screen capture:  Win32 GDI BitBlt (zero-dep, built-in)",
             f"Mistake journal: {jpath} ({jlines} entries)",
             "",
-            "Engine Features:",
-            "  • 0x88 mailbox board + legal move generator (perft-verified)",
-            "  • Negamax PVS, quiescence, Zobrist TT, killers, history, NMP, LMR",
-            "  • Full multi-move PV extraction & UTF-8 BOM-safe UCI loop",
-            "  • Elo-based strength limiting (UCI_LimitStrength / UCI_Elo 500-2800)",
-            "  • Built-in fork / hanging-piece mistake explainer",
-            "  • Pure-stdlib screen reader, multi-theme calibration & click-through overlay",
-            "",
-            "Using with external Chess GUIs (Arena / Cute Chess / En Croissant):",
-            "  Point the GUI straight at EliLainChessEng.exe (no arguments).",
-            "  When stdin is piped by a GUI, it automatically runs silent UCI mode!",
-            "  Double-clicking the exe opens this Desktop Coach UI instead.",
+            "Upgrades in this build:",
+            "  • Engine Behavior modes: Normal, Teacher, Aggressive, Solid, Punisher",
+            "  • Elo presets (600..2300 + MAX) + fine slider (UCI_LimitStrength/UCI_Elo)",
+            "  • Built-in opening book (20 classical lines, 0 ms instant moves)",
+            "  • Tapered MG/EG king eval + passed/doubled/isolated pawns + rook open files + mop-up",
+            "  • Fast capture-only quiescence, RFP, check extensions, aspiration windows, delta pruning, repetition detection",
+            "  • Multi-PV top 3 lines + UTF-8 BOM-safe UCI (OwnBook, CoachBehavior, MultiPV)",
+            "  • Vision / Screen Share preview + recognized board + 1-click Calibrate from Screen",
+            "  • Discuss / Ask Coach chat (offline engine coach + optional LLM plug-in)",
+            "  • Zero numpy/PIL exe packaging (~3x smaller binary!)",
         ]
         self._set_text(self.txt_info, "\n".join(lines))
 
@@ -1227,12 +1515,12 @@ class ChessCoachApp:
             t0 = time.perf_counter()
             nodes = perft(Board(), 3)
             t1 = time.perf_counter()
-            res = search(Board(), max_depth=3)
-            ok = (nodes == 8902 and res.best_move is not None)
+            res = search(Board(), max_depth=4)
             pv = " ".join(str(m) for m in res.pv)
-            msg = (f"perft(3) = {nodes} (expected 8902) in {(t1 - t0) * 1000:.0f} ms\n"
-                   f"search(3) = {res.best_move} ({score_to_uci(res.score)}) "
-                   f"nodes={res.nodes} pv={pv}\n"
+            ok = nodes == 8902 and res.best_move is not None
+            msg = (f"perft(3)={nodes} ({(t1 - t0) * 1000:.0f} ms, {nodes / (t1 - t0):,.0f} nps)\n"
+                   f"search(4)={res.best_move} ({score_to_uci(res.score)}) "
+                   f"nodes={res.nodes} time={res.time * 1000:.0f} ms pv={pv}\n"
                    f"RESULT: {'PASS' if ok else 'FAIL'}")
             self.root.after(0, lambda: self._append_text(self.txt_info, msg))
 
