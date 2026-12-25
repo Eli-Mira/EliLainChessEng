@@ -16,6 +16,11 @@ def _capture_win32(x, y, width, height):
     import ctypes
     from ctypes import wintypes
 
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
     user32 = ctypes.windll.user32
     gdi32 = ctypes.windll.gdi32
 

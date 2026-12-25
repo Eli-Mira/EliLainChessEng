@@ -149,6 +149,41 @@ class UpgradeTests(unittest.TestCase):
         finally:
             nat.close()
 
+    def test_live_coach_watches_only_player_color(self):
+        import tempfile
+        from coach.live import LiveCoach
+        from coach.screen_reader.templates import load_templates
+        from tests.helpers.board_render import render_board, save_template_set
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp) / "pieces"
+            save_template_set(tdir)
+            templates = load_templates(tdir)
+            coach = LiveCoach(templates, castling="KQkq", depth=1,
+                              player_color="w", show_hints=True, use_native=False)
+
+            # Frame 1: start position (White's turn -> hint)
+            r1 = coach.on_image(render_board(Board()))
+            self.assertTrue(r1.is_player_turn)
+            self.assertIsNotNone(r1.best)
+
+            # Frame 2: White plays e2e4 (player move -> reviewed)
+            b = Board()
+            b.make_move(parse_move(b, "e2e4"))
+            r2 = coach.on_image(render_board(b))
+            self.assertTrue(r2.is_player_move)
+            self.assertIn(r2.kind, ("good", "ok", "inaccuracy", "blunder"))
+            self.assertIsNone(r2.best)  # Opponent's turn -> no hint arrow!
+
+            # Frame 3: Black plays a terrible blunder g7g5 (opponent -> NOT judged or journaled!)
+            j_before = len(coach.journal)
+            b.make_move(parse_move(b, "g7g5"))
+            r3 = coach.on_image(render_board(b))
+            self.assertEqual(r3.kind, "opponent")
+            self.assertFalse(r3.is_player_move)
+            self.assertEqual(len(coach.journal), j_before)
+            self.assertIsNotNone(r3.best)  # Back to White's turn -> hint ready!
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -147,22 +147,38 @@ class Overlay:
             self.root.mainloop()
 
 
+def _ensure_dpi_aware():
+    """Ensure physical pixel coordinates match Win32 BitBlt on 125%-200% displays."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            import ctypes
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 def select_region(parent=None):
     """Full-screen translucent drag-to-select picker returning (x, y, w, h) or None."""
+    _ensure_dpi_aware()
     import tkinter as tk
 
     top = tk.Toplevel(parent) if parent is not None else tk.Tk()
     top.attributes("-fullscreen", True)
     top.attributes("-topmost", True)
     top.attributes("-alpha", 0.3)
-    top.configure(bg="#111118", cursor="cross")
+    top.configure(bg="#0a0c14", cursor="cross")
 
-    canvas = tk.Canvas(top, bg="#111118", highlightthickness=0)
+    canvas = tk.Canvas(top, bg="#0a0c14", highlightthickness=0)
     canvas.pack(fill="both", expand=True)
     canvas.create_text(
-        top.winfo_screenwidth() // 2, 48,
-        text="Drag a rectangle around the chess board  (Esc to cancel)",
-        fill="#f28db2", font=("Segoe UI", 16, "bold"),
+        top.winfo_screenwidth() // 2, 56,
+        text="Drag a rectangle tightly around the 8x8 chess board  (Esc to cancel)",
+        fill="#ffa431", font=("Segoe UI", 16, "bold"),
     )
 
     state = {"start": None, "rect": None, "result": None}
@@ -173,7 +189,7 @@ def select_region(parent=None):
             canvas.delete(state["rect"])
         state["rect"] = canvas.create_rectangle(
             event.x, event.y, event.x, event.y,
-            outline="#2ecc71", width=3,
+            outline="#5cc2d6", width=3,
         )
 
     def on_drag(event):

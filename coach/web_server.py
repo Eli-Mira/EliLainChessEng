@@ -31,8 +31,8 @@ from engine.tt import TranspositionTable
 from engine.uci import ENGINE_NAME, ENGINE_VERSION, parse_move
 
 from .discuss import discuss
-from .live import BLUNDER_THRESHOLD, MISTAKE_THRESHOLD
-from .overlay.overlay import select_region
+from .live import BLUNDER_THRESHOLD, MISTAKE_THRESHOLD, LiveCoach
+from .overlay.overlay import Arrow, Overlay, select_region
 from .review import build_review, explain_mistake, summarize
 from .screen_reader.calibrate import calibrate
 from .screen_reader.capture import capture_region
@@ -137,8 +137,15 @@ class CoachState:
         self.vision_templates = str(DEFAULT_TEMPLATES)
         self.vision_castling = "KQkq"
         self.vision_flipped = False
+        self.vision_player_color = "w"   # "w" | "b" — watches ONLY YOU!
+        self.vision_show_hints = True
+        self.vision_voice = False
+        self.vision_coach: LiveCoach | None = None
+        self.vision_feed: list[dict] = []
+        self.vision_arrows: list[dict] = []
         self.journal_path = DEFAULT_JOURNAL if DEFAULT_JOURNAL.parent.exists() else Path("live_journal.jsonl")
         self._last_frame = None
+        self._vision_overlay: Overlay | None = None
 
     def _use_native(self) -> bool:
         return self.use_turbo and not self.use_nnue and native.is_available()
@@ -536,47 +543,138 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                     self._send_json({"reply": reply, "mode": mode, "facts": facts})
                 elif path == "/api/vision/pick":
                     region = select_region()
+                    img_uri = ""
                     if region:
                         with state.lock:
                             state.vision_region = tuple(region)
-                    self._send_json({"region": list(region) if region else None})
+                        try:
+                            frame = capture_region(*region)
+                            with state.lock:
+                                state._last_frame = frame
+                            img_uri = _image_to_bmp_data_uri(frame)
+                        except Exception:
+                            pass
+                    self._send_json({"region": list(region) if region else None, "image": img_uri})
+                elif path == "/api/vision/reset":
+                    with state.lock:
+                        state.vision_coach = None
+                        state.vision_board = None
+                        state.vision_feed.clear()
+                        state.vision_arrows.clear()
+                        if state._vision_overlay is not None:
+                            state._vision_overlay.close()
+                            state._vision_overlay = None
+                    self._send_json({"ok": True})
                 elif path == "/api/vision/snap":
                     with state.lock:
                         reg = body.get("region") or (list(state.vision_region) if state.vision_region else None)
                         tpl_dir = body.get("templates") or state.vision_templates
                         castling = body.get("castling") or state.vision_castling
-                        flipped = bool(body.get("flipped", state.vision_flipped))
+                        player_color = (body.get("playerColor") or state.vision_player_color).lower()
+                        if player_color not in ("w", "b"):
+                            player_color = "w"
+                        flipped = bool(body.get("flipped", player_color == "b"))
+                        show_hints = bool(body.get("showHints", state.vision_show_hints))
+                        use_voice = bool(body.get("voice", state.vision_voice))
+                        reset_req = bool(body.get("reset", False))
+
                         state.vision_templates = tpl_dir
                         state.vision_castling = castling
+                        state.vision_player_color = player_color
                         state.vision_flipped = flipped
+                        state.vision_show_hints = show_hints
+                        state.vision_voice = use_voice
+                        if reset_req:
+                            state.vision_coach = None
+                            state.vision_feed.clear()
+                            state.vision_arrows.clear()
+
                     if not reg or len(reg) != 4:
-                        self._send_json({"error": "No board region selected yet. Click Pick Region first."}, 400)
+                        self._send_json({"error": "No board region selected yet. Click PICK REGION first."}, 400)
                         return
                     x, y, w, h = (int(v) for v in reg)
                     frame = capture_region(x, y, w, h)
                     data_uri = _image_to_bmp_data_uri(frame)
-                    out = {"image": data_uri, "region": [x, y, w, h], "fen": "", "best": "", "score": "", "theme": "", "conf": None, "error": ""}
+                    out = {
+                        "image": data_uri, "region": [x, y, w, h],
+                        "fen": state.vision_board.to_fen() if state.vision_board else "",
+                        "changed": False, "best": "", "score": "",
+                        "theme": "", "conf": None, "error": "",
+                        "kind": "unchanged", "tip": "",
+                        "arrows": list(state.vision_arrows),
+                        "feed": list(state.vision_feed[-30:]),
+                        "playerColor": player_color,
+                    }
                     with state.lock:
                         state._last_frame = frame
                     try:
-                        templates = load_templates(tpl_dir)
-                        rec = recognize(frame, templates, flipped=flipped, castling=castling)
-                        vb = Board(rec.fen)
-                        res = native.turbo_search(vb, max_depth=6 if state._use_native() else 3, tt=state.tt, use_native=state._use_native())
-                        confs = [c for c in getattr(rec, "confidences", []) if c is not None]
                         with state.lock:
-                            state.vision_board = vb
-                        out.update({
-                            "fen": rec.fen,
-                            "best": str(res.best_move) if res.best_move else "",
-                            "bestFrom": square_name(res.best_move.from_sq) if res.best_move else "",
-                            "bestTo": square_name(res.best_move.to_sq) if res.best_move else "",
-                            "score": score_to_uci(res.score),
-                            "theme": getattr(rec, "theme", "") or "",
-                            "conf": (sum(confs) / len(confs)) if confs else None,
-                        })
+                            vc = state.vision_coach
+                            need_new = (
+                                vc is None
+                                or vc.flipped != flipped
+                                or vc.castling != castling
+                                or vc.player_color != (WHITE if player_color == "w" else BLACK)
+                            )
+                            if need_new:
+                                templates = load_templates(tpl_dir)
+                                vc = LiveCoach(
+                                    templates, flipped=flipped, castling=castling,
+                                    depth=2, player_color=player_color,
+                                    show_hints=show_hints, use_native=state._use_native(),
+                                )
+                                state.vision_coach = vc
+                            else:
+                                vc.show_hints = show_hints
+                        prev_journal_len = len(vc.journal)
+                        res = vc.on_image(frame)
+                        if res is not None:
+                            arrows = []
+                            if res.previous_best is not None and res.kind in ("inaccuracy", "blunder"):
+                                if res.played is not None:
+                                    arrows.append({"from": square_name(res.played.from_sq), "to": square_name(res.played.to_sq), "color": "#cc5446"})
+                                arrows.append({"from": square_name(res.previous_best.from_sq), "to": square_name(res.previous_best.to_sq), "color": "#5cc2d6"})
+                            elif res.best is not None and res.is_player_turn and show_hints:
+                                arrows.append({"from": square_name(res.best.from_sq), "to": square_name(res.best.to_sq), "color": "#5cc2d6"})
+
+                            # Persist only newly recorded PLAYER mistakes to live_journal.jsonl
+                            if len(vc.journal) > prev_journal_len:
+                                for new_entry in vc.journal[prev_journal_len:]:
+                                    state._journal(new_entry)
+
+                            if use_voice and res.kind in ("good", "inaccuracy", "blunder", "hint", "opponent"):
+                                tts.speak(res.tip, async_mode=True)
+
+                            entry = {
+                                "kind": res.kind,
+                                "played": str(res.played) if res.played else "",
+                                "best": str(res.best) if res.best else "",
+                                "loss": res.loss,
+                                "tip": res.tip,
+                                "isPlayer": res.is_player_move,
+                            }
+                            with state.lock:
+                                state.vision_board = Board(res.fen)
+                                state.vision_arrows = arrows
+                                state.vision_feed.append(entry)
+                            out.update({
+                                "changed": True,
+                                "fen": res.fen,
+                                "best": str(res.best) if res.best else "",
+                                "score": score_to_uci(res.score),
+                                "theme": res.theme,
+                                "conf": res.confidence,
+                                "kind": res.kind,
+                                "tip": res.tip,
+                                "arrows": arrows,
+                                "feed": list(state.vision_feed[-30:]),
+                            })
+                        else:
+                            out["tip"] = "Watching your board — no new move yet."
+                    except FileNotFoundError:
+                        out["error"] = "No piece templates yet! Put your board on the Start Position and click '1-CLICK CALIBRATE'."
                     except Exception as err:
-                        out["error"] = f"Captured live frame! Calibrate a theme to decode pieces: {err}"
+                        out["error"] = f"Calibrate a theme for this board first: {err}"
                     self._send_json(out)
                 elif path == "/api/vision/calibrate":
                     with state.lock:

@@ -18,10 +18,11 @@ play rules on every major site.
 import json
 from dataclasses import dataclass
 
+from engine import native
 from engine.board import Board
 from engine.core import BLACK, WHITE, Move, piece_color
 from engine.movegen import generate_legal_moves
-from engine.search import MATE_THRESHOLD, search, score_to_uci
+from engine.search import MATE_THRESHOLD, score_to_uci
 
 from .overlay.overlay import Arrow
 from .review import explain_mistake
@@ -40,6 +41,12 @@ class FrameResult:
     score: int            # side to move's view, centipawns
     loss: int | None      # centipawns the played move gave up
     tip: str
+    kind: str = "info"    # start | good | ok | inaccuracy | blunder | opponent | hint
+    is_player_move: bool = False
+    is_player_turn: bool = True
+    previous_best: Move | None = None
+    theme: str = ""
+    confidence: float | None = None
 
 
 def expand_placement(placement):
@@ -80,14 +87,38 @@ def infer_mover(previous, current):
 class LiveCoach:
     """Stateful coach for a running game, fed one board image at a time."""
 
-    def __init__(self, templates, flipped=False, castling="-", depth=2):
+    def __init__(self, templates, flipped=False, castling="-", depth=2,
+                 player_color=None, show_hints=True, use_native=True):
+        """player_color: None (both sides), 'w'/'white', or 'b'/'black'.
+
+        When player_color is set, LiveCoach watches *only* that player:
+        opponent moves update the board silently without judging or
+        journaling them; player moves get full review & mistake logging;
+        hints appear on the player's turn.
+        """
         self.templates = templates
         self.flipped = flipped
         self.castling = castling
         self.depth = depth
+        self.show_hints = show_hints
+        self.use_native = use_native
+        self.player_color = self._norm_color(player_color)
         self.board = None
         self.journal = []
         self._previous = None  # (best_move, best_score) before the last move
+        self._last_theme = ""
+        self._last_conf = None
+
+    @staticmethod
+    def _norm_color(value):
+        if value is None:
+            return None
+        s = str(value).strip().lower()
+        if s in ("w", "white", "0"):
+            return WHITE
+        if s in ("b", "black", "1"):
+            return BLACK
+        return None
 
     def reset(self):
         self.board = None
@@ -102,6 +133,9 @@ class LiveCoach:
         recognition = recognize(image, self.templates, flipped=self.flipped,
                                 side_to_move=side, castling=self.castling)
         placement = recognition.fen.split()[0]
+        self._last_theme = getattr(recognition, "theme", "") or ""
+        confs = [c for c in getattr(recognition, "confidences", []) if c is not None]
+        self._last_conf = (sum(confs) / len(confs)) if confs else None
 
         if self.board is not None and placement == self._placement():
             return None  # same position: nothing new to say
@@ -145,30 +179,76 @@ class LiveCoach:
         return None
 
     def _analyze(self, played, previous, previous_fen):
-        result = search(self.board, max_depth=self.depth)
+        use_d = self.depth + 4 if (self.use_native and native.is_available()) else self.depth
+        result = native.turbo_search(self.board, max_depth=use_d, use_native=self.use_native)
         best, score = result.best_move, result.score
+
+        # Who *just* moved (opposite of side_to_move)?
+        mover = BLACK if self.board.side_to_move == WHITE else WHITE
+        is_player_turn = (self.player_color is None or self.board.side_to_move == self.player_color)
+        is_player_move = (played is not None and (self.player_color is None or mover == self.player_color))
 
         loss = None
         previous_best = previous[0] if previous else None
-        if played is not None and previous is not None:
+        if played is not None and previous is not None and is_player_move:
             prev_best, prev_score = previous
             if abs(prev_score) < MATE_THRESHOLD and abs(score) < MATE_THRESHOLD:
-                # value of the played move for its mover is -score, since
-                # the engine now scores from the opponent's perspective.
                 loss = max(0, prev_score + score)
 
-        tip = self._tip(played, previous_best, best, score, loss, previous_fen)
+        kind = "info"
+        if played is None:
+            kind = "hint" if (is_player_turn and self.show_hints) else "start"
+            if best is None:
+                tip = "No legal moves in this position."
+            elif is_player_turn and self.show_hints:
+                tip = f"Your turn. Hint: {best} ({score_to_uci(score)})."
+            elif not is_player_turn:
+                tip = "Board synced. Waiting for opponent's move..."
+            else:
+                tip = f"Board synced. Best move: {best} ({score_to_uci(score)})."
+        elif not is_player_move:
+            # Opponent moved: do NOT judge or journal them!
+            kind = "opponent"
+            if is_player_turn and self.show_hints and best is not None:
+                tip = f"Opponent played {played}. Your turn — hint: {best} ({score_to_uci(score)})."
+            else:
+                tip = f"Opponent played {played}. Your turn!"
+        else:
+            # Player moved: full review + journal ONLY YOUR mistakes!
+            if previous_best is not None and played == previous_best:
+                kind = "good"
+                tip = f"Good move! {played} was the engine's top choice."
+            elif loss is not None and loss >= BLUNDER_THRESHOLD:
+                kind = "blunder"
+                tip = explain_mistake(Board(previous_fen), played, previous_best, loss) if previous_fen else (
+                    f"Blunder: {played} loses {loss / 100:.1f} pawns. Better: {previous_best}.")
+            elif loss is not None and loss >= MISTAKE_THRESHOLD:
+                kind = "inaccuracy"
+                tip = explain_mistake(Board(previous_fen), played, previous_best, loss) if previous_fen else (
+                    f"Inaccuracy: {played} loses {loss / 100:.1f} pawns. Better: {previous_best}.")
+            else:
+                kind = "ok"
+                tip = f"Solid: {played}." + (f" (Engine slightly preferred {previous_best}.)" if previous_best else "")
 
-        if loss is not None and loss >= MISTAKE_THRESHOLD and previous_best is not None:
-            self.journal.append({
-                "fen": previous_fen,
-                "played": str(played),
-                "best": str(previous_best),
-                "loss": loss,
-            })
+            if loss is not None and loss >= MISTAKE_THRESHOLD and previous_best is not None:
+                self.journal.append({
+                    "fen": previous_fen,
+                    "played": str(played),
+                    "best": str(previous_best),
+                    "loss": loss,
+                })
 
         self._previous = (best, score)
-        return FrameResult(self.board.to_fen(), played, best, score, loss, tip)
+        hint_move = best if (is_player_turn and self.show_hints) else None
+        return FrameResult(
+            self.board.to_fen(), played, hint_move, score, loss, tip,
+            kind=kind,
+            is_player_move=is_player_move,
+            is_player_turn=is_player_turn,
+            previous_best=previous_best if is_player_move else None,
+            theme=self._last_theme,
+            confidence=self._last_conf,
+        )
 
     @staticmethod
     def _tip(played, previous_best, best, score, loss, previous_fen=None):

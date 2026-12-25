@@ -795,43 +795,64 @@
     </div>
   </section>
 
-  <!-- PAGE 3: VISION / SCREEN SHARE -->
+  <!-- PAGE 3: VISION / SCREEN SHARE (WATCHES ONLY YOU) -->
   <section class="page" id="page-vision">
     <div class="shell full-card">
       <div class="core full-card">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
           <div>
-            <div class="eyebrow">// the wired · zero-dependency win32 gdi vision</div>
-            <div style="font-size:17px;font-weight:700;">Screen Share & Board Vision</div>
+            <div class="eyebrow">// personal move watcher · reviews ONLY your moves</div>
+            <div style="font-size:17px;font-weight:700;">Live Vision Coach (Watching You)</div>
           </div>
-          <div class="pill cyan" id="visStatus">NO REGION SET</div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <div class="seg" style="grid-template-columns:1fr 1fr;width:190px;" id="visColorSeg">
+              <button class="active" data-c="w">I'M WHITE</button>
+              <button data-c="b">I'M BLACK</button>
+            </div>
+            <div class="pill cyan" id="visStatus">NO REGION SET</div>
+          </div>
         </div>
 
-        <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
-          <button class="btn primary" id="btnPickReg" style="flex:0 0 auto;">PICK REGION</button>
-          <button class="btn cyan" id="btnSnap" style="flex:0 0 auto;">SNAP & ANALYZE</button>
-          <button class="btn violet" id="btnCalScreen" style="flex:0 0 auto;">CALIBRATE FROM SCREEN</button>
-          <button class="btn" id="btnAutoSnap" style="flex:0 0 auto;">▶ AUTO-WATCH</button>
-          <button class="btn violet" id="btnVisDiscuss" style="flex:0 0 auto;">DISCUSS FRAME →</button>
+        <div style="display:flex;gap:7px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+          <button class="btn" id="btnPickReg" style="flex:0 0 auto;">1. PICK REGION</button>
+          <button class="btn violet" id="btnCalScreen" style="flex:0 0 auto;">2. 1-CLICK CALIBRATE (START)</button>
+          <button class="btn primary" id="btnAutoSnap" style="flex:0 0 auto;">3. ▶ WATCH MY GAME</button>
+          <button class="btn cyan" id="btnSnap" style="flex:0 0 auto;">SNAP NOW</button>
+          <button class="btn" id="btnVisReset" style="flex:0 0 auto;">RESET</button>
+          <button class="btn violet" id="btnVisDiscuss" style="flex:0 0 auto;">ASK NAVI →</button>
+          <span class="tgl on" id="tglVisHints">Hints on my turn</span>
+          <span class="tgl" id="tglVisVoice">Voice review</span>
           <span class="tgl" id="tglVisFlip">Flipped</span>
         </div>
 
         <div class="vision-grid">
           <div class="vis-box">
-            <div class="eyebrow" style="align-self:flex-start;">Captured Region</div>
+            <div class="eyebrow" style="align-self:flex-start;">Live Screen Capture (Win32 DPI-Exact)</div>
             <img id="visImg" alt="Captured screen preview" style="display:none;">
-            <div id="visEmpty" style="color:var(--fg-dim);font-size:12px;text-align:center;">Click <b>PICK REGION</b> and drag around any chess board on your screen.</div>
-          </div>
-          <div class="vis-box">
-            <div class="eyebrow rose" style="align-self:flex-start;">Recognized Board</div>
-            <div class="board-stage" style="width:270px;height:270px;">
-              <div class="board-grid" id="visBoard"></div>
+            <div id="visEmpty" style="color:var(--fg-dim);font-size:12px;text-align:center;line-height:1.6;">
+              <b>Step 1:</b> Pick your color (White/Black).<br>
+              <b>Step 2:</b> Click <b>PICK REGION</b> around your board.<br>
+              <b>Step 3:</b> Show the Start Position & click <b>1-CLICK CALIBRATE</b>.<br>
+              <b>Step 4:</b> Click <b>▶ WATCH MY GAME</b> — reviews only <b>your</b> moves!
             </div>
           </div>
-          <div class="vis-box" style="align-items:stretch;justify-content:flex-start;gap:10px;">
-            <div class="eyebrow violet">Vision Telemetry</div>
-            <div class="feedback-box" id="visLog">Ready to capture. Pure Win32 GDI BitBlt — zero external packages needed.</div>
-            <div style="font-family:var(--font-mono);font-size:11px;color:var(--fg-sub);word-break:break-all;" id="visFen"></div>
+          <div class="vis-box">
+            <div class="eyebrow rose" style="align-self:flex-start;">Recognized Board + Hint Arrow</div>
+            <div class="board-stage" style="width:270px;height:270px;">
+              <div class="board-grid" id="visBoard"></div>
+              <svg class="arrow-layer" id="visArrowLayer" viewBox="0 0 800 800">
+                <defs>
+                  <marker id="vah-cyan" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#5cc2d6"/></marker>
+                  <marker id="vah-red" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#cc5446"/></marker>
+                </defs>
+              </svg>
+            </div>
+            <div style="font-family:var(--font-mono);font-size:10px;color:var(--fg-sub);margin-top:6px;word-break:break-all;text-align:center;" id="visFen"></div>
+          </div>
+          <div class="vis-box" style="align-items:stretch;justify-content:flex-start;gap:8px;">
+            <div class="eyebrow violet">Your Move Review Feed</div>
+            <div class="feedback-box" id="visLog" style="min-height:44px;font-size:12px;">Waiting for board region...</div>
+            <div class="moves-box" id="visFeed" style="width:100%;font-size:11px;line-height:1.55;">Opponent moves are tracked silently. Only YOUR moves are graded & saved to Drills.</div>
           </div>
         </div>
       </div>
@@ -1149,19 +1170,72 @@ async function sendDiscuss(q) {
   feed.scrollTop = feed.scrollHeight;
 }
 
-async function snapVision() {
+let visPlayerColor = "w";
+
+function renderVisArrows(arrows, flip) {
+  const svg = document.getElementById("visArrowLayer");
+  if (!svg) return;
+  svg.querySelectorAll("line").forEach(e => e.remove());
+  for (const a of (arrows || [])) {
+    const f1 = "abcdefgh".indexOf(a.from[0]), r1 = Number(a.from[1]) - 1;
+    const f2 = "abcdefgh".indexOf(a.to[0]), r2 = Number(a.to[1]) - 1;
+    const x1 = (flip ? 7 - f1 : f1) * 100 + 50, y1 = (flip ? r1 : 7 - r1) * 100 + 50;
+    const x2 = (flip ? 7 - f2 : f2) * 100 + 50, y2 = (flip ? r2 : 7 - r2) * 100 + 50;
+    const isRed = (a.color || "").includes("cc5446") || (a.color || "").includes("f87171");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x1); line.setAttribute("y1", y1);
+    line.setAttribute("x2", x2); line.setAttribute("y2", y2);
+    line.setAttribute("stroke", isRed ? "#cc5446" : "#5cc2d6");
+    line.setAttribute("stroke-width", "16"); line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-opacity", "0.92");
+    line.setAttribute("marker-end", isRed ? "url(#vah-red)" : "url(#vah-cyan)");
+    svg.appendChild(line);
+  }
+}
+
+async function snapVision(reset = false) {
+  const flip = document.getElementById("tglVisFlip").classList.contains("on");
   try {
-    const r = await api("/api/vision/snap", { flipped: document.getElementById("tglVisFlip").classList.contains("on") });
+    const r = await api("/api/vision/snap", {
+      playerColor: visPlayerColor,
+      flipped: flip,
+      showHints: document.getElementById("tglVisHints").classList.contains("on"),
+      voice: document.getElementById("tglVisVoice").classList.contains("on"),
+      reset,
+    });
     const img = document.getElementById("visImg");
     img.src = r.image; img.style.display = "block";
     document.getElementById("visEmpty").style.display = "none";
-    document.getElementById("visStatus").textContent = r.region ? `REGION ${r.region.join(",")}` : "CAPTURED";
+    document.getElementById("visStatus").textContent = r.region ? `WATCHING ${visPlayerColor === "w" ? "WHITE" : "BLACK"}` : "CAPTURED";
+    if (r.error) {
+      document.getElementById("visLog").textContent = r.error;
+      document.getElementById("visLog").className = "feedback-box warn";
+      return;
+    }
     if (r.fen) {
-      renderGrid(document.getElementById("visBoard"), r.fen, { flipped: document.getElementById("tglVisFlip").classList.contains("on") });
-      document.getElementById("visFen").textContent = r.fen;
-      document.getElementById("visLog").textContent = `Theme: ${r.theme || "auto"} · Best: ${r.best} (${r.score})${r.conf != null ? ` · Conf: ${Math.round(r.conf * 100)}%` : ""}`;
-    } else {
-      document.getElementById("visLog").textContent = r.error || "Captured! Calibrate a theme to decode pieces.";
+      renderGrid(document.getElementById("visBoard"), r.fen, { flipped: flip });
+      renderVisArrows(r.arrows, flip);
+      document.getElementById("visFen").textContent =
+        (r.theme ? `[${r.theme}${r.conf != null ? ` ${Math.round(r.conf * 100)}%` : ""}] ` : "") + r.fen;
+    }
+    if (r.changed && r.tip) {
+      const box = document.getElementById("visLog");
+      box.textContent = r.tip;
+      const cls = r.kind === "blunder" ? "bad" : (r.kind === "inaccuracy" ? "warn" : (r.kind === "good" ? "good" : ""));
+      box.className = "feedback-box " + cls;
+    }
+    if (r.feed && r.feed.length) {
+      const feedEl = document.getElementById("visFeed");
+      const badgeColor = {
+        good: "#6ee7a8", ok: "#a6aec8", inaccuracy: "#ffa431",
+        blunder: "#cc5446", hint: "#5cc2d6", opponent: "#66708a", start: "#5cc2d6",
+      };
+      feedEl.innerHTML = r.feed.slice().reverse().map(e => {
+        const col = badgeColor[e.kind] || "#9ea8be";
+        const tag = e.kind === "opponent" ? "OPP" : (e.isPlayer ? "YOU" : e.kind.toUpperCase());
+        return `<div style="margin-bottom:6px;padding-bottom:5px;border-bottom:1px solid rgba(255,255,255,0.06);">` +
+               `<span style="color:${col};font-weight:700;">[${tag} · ${e.kind.toUpperCase()}]</span> ${e.tip}</div>`;
+      }).join("");
     }
   } catch (e) {
     document.getElementById("visLog").textContent = e.message;
@@ -1241,25 +1315,54 @@ async function init() {
   document.querySelectorAll("[data-q]").forEach(b => b.onclick = () => sendDiscuss(b.dataset.q));
   document.getElementById("tglDiscSpeak").onclick = e => e.target.classList.toggle("on");
 
+  document.querySelectorAll("#visColorSeg button").forEach(b => {
+    b.onclick = () => {
+      visPlayerColor = b.dataset.c;
+      document.querySelectorAll("#visColorSeg button").forEach(x => x.classList.toggle("active", x === b));
+      document.getElementById("tglVisFlip").classList.toggle("on", visPlayerColor === "b");
+      document.getElementById("visLog").textContent = `Watching ONLY ${visPlayerColor === "w" ? "WHITE" : "BLACK"} (your moves).`;
+    };
+  });
   document.getElementById("btnPickReg").onclick = async () => {
     const r = await api("/api/vision/pick", {});
-    if (r.region) document.getElementById("visStatus").textContent = "REGION " + r.region.join(",");
+    if (r.region) {
+      document.getElementById("visStatus").textContent = "REGION " + r.region.join(",");
+      if (r.image) {
+        const img = document.getElementById("visImg");
+        img.src = r.image; img.style.display = "block";
+        document.getElementById("visEmpty").style.display = "none";
+      }
+      document.getElementById("visLog").textContent = "Region captured! Show the Start Position and click '2. 1-CLICK CALIBRATE'.";
+    }
   };
-  document.getElementById("btnSnap").onclick = snapVision;
+  document.getElementById("btnSnap").onclick = () => snapVision(false);
+  document.getElementById("btnVisReset").onclick = async () => {
+    await api("/api/vision/reset", {});
+    renderVisArrows([], false);
+    document.getElementById("visFeed").textContent = "Session reset. Opponent moves are tracked silently; only YOUR moves are graded & saved to Drills.";
+    document.getElementById("visLog").textContent = "Ready to watch your next game.";
+  };
   document.getElementById("btnAutoSnap").onclick = e => {
-    if (autoWatch) { clearInterval(autoWatch); autoWatch = null; e.target.textContent = "▶ AUTO-WATCH"; }
-    else { snapVision(); autoWatch = setInterval(snapVision, 1400); e.target.textContent = "■ STOP WATCH"; }
+    if (autoWatch) { clearInterval(autoWatch); autoWatch = null; e.target.textContent = "3. ▶ WATCH MY GAME"; }
+    else { snapVision(false); autoWatch = setInterval(() => snapVision(false), 900); e.target.textContent = "■ STOP WATCHING"; }
   };
   document.getElementById("btnCalScreen").onclick = async () => {
-    const theme = prompt("Theme name (e.g. chesscom-neo):", "chesscom-neo");
-    if (!theme) return;
-    const fen = prompt("FEN shown in captured frame:", "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
-    if (!fen) return;
     try {
-      const r = await api("/api/vision/calibrate", { theme, fen });
-      document.getElementById("visLog").textContent = `Calibrated ${r.saved} templates -> ${r.path}`;
-    } catch (err) { document.getElementById("visLog").textContent = err.message; }
+      const flip = document.getElementById("tglVisFlip").classList.contains("on");
+      const r = await api("/api/vision/calibrate", {
+        theme: "default",
+        fen: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+        flipped: flip,
+      });
+      document.getElementById("visLog").textContent = `✓ Calibrated ${r.saved} piece templates -> ${r.path}. Now click '3. ▶ WATCH MY GAME'!`;
+      document.getElementById("visLog").className = "feedback-box good";
+    } catch (err) {
+      document.getElementById("visLog").textContent = err.message;
+      document.getElementById("visLog").className = "feedback-box bad";
+    }
   };
+  document.getElementById("tglVisHints").onclick = e => e.target.classList.toggle("on");
+  document.getElementById("tglVisVoice").onclick = e => e.target.classList.toggle("on");
   document.getElementById("btnVisDiscuss").onclick = () => {
     document.getElementById("discSrc").value = "vision";
     switchTab("discuss");
