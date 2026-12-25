@@ -287,6 +287,15 @@
     color: var(--cyan);
   }
 
+  .cap-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    height: 20px; padding: 0 4px;
+    font-family: var(--font-mono); font-size: 11px; color: var(--fg-sub);
+  }
+  .cap-pieces { display: flex; align-items: center; gap: 1px; }
+  .cap-pieces svg { width: 16px; height: 16px; opacity: 0.9; }
+  .mat-adv { color: var(--amber); font-weight: 700; font-size: 10.5px; }
+
   .board-stage {
     position: relative;
     width: min(69vh, 576px);
@@ -675,18 +684,22 @@
           <div class="eval-track"><div class="eval-fill" id="evalFill"></div><div class="eval-mid"></div></div>
           <div class="eval-label" id="evalLabel">+0.0</div>
         </div>
-        <div class="board-stage" id="boardStage">
-          <div class="board-grid" id="boardGrid"></div>
-          <svg class="arrow-layer" id="arrowLayer" viewBox="0 0 800 800">
-            <defs>
-              <marker id="ah-cyan" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto">
-                <path d="M0,0 L6,3 L0,6 Z" fill="#5cc2d6"/>
-              </marker>
-              <marker id="ah-red" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto">
-                <path d="M0,0 L6,3 L0,6 Z" fill="#cc5446"/>
-              </marker>
-            </defs>
-          </svg>
+        <div>
+          <div class="cap-strip"><span class="cap-pieces" id="capTop"></span><span class="mat-adv" id="advTop"></span></div>
+          <div class="board-stage" id="boardStage">
+            <div class="board-grid" id="boardGrid"></div>
+            <svg class="arrow-layer" id="arrowLayer" viewBox="0 0 800 800">
+              <defs>
+                <marker id="ah-cyan" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto">
+                  <path d="M0,0 L6,3 L0,6 Z" fill="#5cc2d6"/>
+                </marker>
+                <marker id="ah-red" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto">
+                  <path d="M0,0 L6,3 L0,6 Z" fill="#cc5446"/>
+                </marker>
+              </defs>
+            </svg>
+          </div>
+          <div class="cap-strip"><span class="cap-pieces" id="capBot"></span><span class="mat-adv" id="advBot"></span></div>
         </div>
       </div>
     </div>
@@ -723,6 +736,7 @@
             <span class="tgl" data-tgl="nnue">NNUE</span>
             <span class="tgl" data-tgl="voice">Voice</span>
             <span class="tgl on" data-tgl="autoHint">Arrows</span>
+            <span class="tgl on" id="tglSfx">SFX</span>
           </div>
 
           <div class="btn-row">
@@ -733,6 +747,7 @@
           </div>
           <div class="btn-row" style="margin-top:6px;">
             <button class="btn violet" id="btnAskNav">Ask Navi →</button>
+            <button class="btn" id="btnPgn">PGN</button>
             <button class="btn" id="btnCopyFen">Copy FEN</button>
             <button class="btn" id="btnLoadFen">Load FEN</button>
           </div>
@@ -766,8 +781,10 @@
               <option value="vision">Screen-Shared Board</option>
             </select>
             <span class="tgl" id="tglDiscSpeak">Speak reply</span>
-            <input class="inp" id="llmUrl" placeholder="Optional LLM URL (blank = offline)" style="width:240px;">
-            <input class="inp" id="llmKey" type="password" placeholder="API Key" style="width:120px;">
+            <input class="inp" id="llmUrl" placeholder="Optional LLM URL (blank = offline)" style="width:215px;">
+            <input class="inp" id="llmKey" type="password" placeholder="API Key" style="width:95px;">
+            <button class="btn cyan" id="btnPingLlm" style="flex:0 0 auto;padding:6px 10px;">PING</button>
+            <button class="btn" id="btnClearChat" style="flex:0 0 auto;padding:6px 10px;">CLEAR</button>
           </div>
         </div>
 
@@ -821,6 +838,7 @@
           <button class="btn" id="btnVisReset" style="flex:0 0 auto;">RESET</button>
           <button class="btn violet" id="btnVisDiscuss" style="flex:0 0 auto;">ASK NAVI →</button>
           <span class="tgl on" id="tglVisHints">Hints on my turn</span>
+          <span class="tgl" id="tglVisOverlay">Screen Overlay</span>
           <span class="tgl" id="tglVisVoice">Voice review</span>
           <span class="tgl" id="tglVisFlip">Flipped</span>
         </div>
@@ -865,6 +883,13 @@
       <div class="core" style="display:flex;align-items:center;">
         <div class="board-stage" style="width:min(62vh, 490px);height:min(62vh, 490px);">
           <div class="board-grid" id="drillBoard"></div>
+          <svg class="arrow-layer" id="drillArrowLayer" viewBox="0 0 800 800">
+            <defs>
+              <marker id="dah-cyan" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#5cc2d6"/></marker>
+              <marker id="dah-green" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#6ee7a8"/></marker>
+              <marker id="dah-red" markerWidth="6" markerHeight="6" refX="4.2" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="#cc5446"/></marker>
+            </defs>
+          </svg>
         </div>
       </div>
     </div>
@@ -872,14 +897,21 @@
       <div class="core full-card" style="gap:10px;">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <div>
-            <div class="eyebrow rose">// mistake journal · interactive drills</div>
-            <div style="font-size:17px;font-weight:700;">Review Your Games</div>
+            <div class="eyebrow rose">// mistake journal · interactive puzzle trainer</div>
+            <div style="font-size:17px;font-weight:700;">Solve Your Mistakes</div>
           </div>
-          <button class="btn cyan" id="btnLoadDrills" style="flex:0 0 130px;">REFRESH</button>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <div class="pill cyan" id="drillScorePill">SOLVED 0/0</div>
+            <button class="btn cyan" id="btnLoadDrills" style="flex:0 0 auto;padding:7px 12px;">REFRESH</button>
+          </div>
         </div>
-        <div class="feedback-box" id="drillSummary">Click REFRESH to load mistakes logged from your games.</div>
+        <div class="feedback-box" id="drillSummary">Click REFRESH to load mistakes logged from your games and solve them right on the board.</div>
+        <div class="moves-box" id="drillStats" style="max-height:110px;">Play in 01 PLAY or 03 VISION to build your personal mistake deck.</div>
         <div style="display:flex;gap:8px;">
+          <button class="btn cyan" id="btnDrillHint">HINT ARROW</button>
+          <button class="btn violet" id="btnDrillReveal">REVEAL ANSWER</button>
           <button class="btn primary" id="btnNextDrill">NEXT DRILL →</button>
+          <button class="btn" id="btnClearJournal">CLEAR LOG</button>
         </div>
       </div>
     </div>
@@ -894,7 +926,10 @@
             <div class="eyebrow">// diagnostics · native c11 bitboards</div>
             <div style="font-size:17px;font-weight:700;">Engine Telemetry & Benchmarks</div>
           </div>
-          <button class="btn primary" id="btnSelfTest" style="flex:0 0 240px;">▶ RUN TURBO SELF-TEST</button>
+          <div style="display:flex;gap:8px;">
+            <button class="btn cyan" id="btnTestVoice" style="flex:0 0 auto;">TEST VOICE</button>
+            <button class="btn primary" id="btnSelfTest" style="flex:0 0 220px;">▶ RUN TURBO SELF-TEST</button>
+          </div>
         </div>
 
         <div class="stat-grid">
@@ -957,7 +992,25 @@ let flipped = false;
 let selectedSq = null;
 let busy = false;
 let autoWatch = null;
-let drills = [], drillIdx = 0;
+let drills = [], drillIdx = 0, drillSel = null, drillSolved = 0, drillTried = 0, drillRevealed = false;
+let sfxOn = true, audioCtx = null, dragFrom = null;
+
+function playSfx(kind = "move") {
+  if (!sfxOn) return;
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    osc.connect(g); g.connect(audioCtx.destination);
+    const now = audioCtx.currentTime;
+    if (kind === "capture") { osc.frequency.setValueAtTime(220, now); osc.frequency.exponentialRampToValueAtTime(95, now + 0.08); g.gain.setValueAtTime(0.16, now); }
+    else if (kind === "blunder") { osc.type = "sawtooth"; osc.frequency.setValueAtTime(150, now); osc.frequency.exponentialRampToValueAtTime(75, now + 0.18); g.gain.setValueAtTime(0.1, now); }
+    else if (kind === "good") { osc.frequency.setValueAtTime(520, now); osc.frequency.exponentialRampToValueAtTime(760, now + 0.12); g.gain.setValueAtTime(0.08, now); }
+    else { osc.frequency.setValueAtTime(340, now); osc.frequency.exponentialRampToValueAtTime(180, now + 0.055); g.gain.setValueAtTime(0.09, now); }
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    osc.start(now); osc.stop(now + 0.2);
+  } catch {}
+}
 
 function parseFenBoard(fen) {
   const rows = (fen || "").split(" ")[0].split("/");
@@ -1019,7 +1072,16 @@ function renderGrid(el, fen, opts = {}) {
       if (row === 7) d.insertAdjacentHTML("beforeend", `<span class="coord-f">${"abcdefgh"[f]}</span>`);
       if (board[sq]) d.insertAdjacentHTML("beforeend", pieceSvg(board[sq]));
       if (legalTargets.has(sq)) d.insertAdjacentHTML("beforeend", board[sq] ? `<span class="ring"></span>` : `<span class="dot"></span>`);
-      if (opts.onClick) d.onclick = () => opts.onClick(sq);
+      if (opts.onClick) {
+        d.onclick = () => opts.onClick(sq);
+        d.onmousedown = () => { if (board[sq]) dragFrom = sq; };
+        d.onmouseup = () => {
+          if (dragFrom && dragFrom !== sq) {
+            const from = dragFrom; dragFrom = null;
+            if (opts.onDrop) opts.onDrop(from, sq);
+          } else { dragFrom = null; }
+        };
+      }
       el.appendChild(d);
     }
   }
@@ -1043,8 +1105,18 @@ function renderState(s) {
   renderGrid(document.getElementById("boardGrid"), s.fen, {
     flipped, selected: selectedSq, targets, lastMove: s.lastMove,
     inCheckSq: s.inCheckSq, onClick: onSquareClick,
+    onDrop: (from, to) => { selectedSq = from; onSquareClick(to); },
   });
   renderArrows(s.arrows);
+
+  // Captured pieces & material advantage
+  const capW = (s.capturedByWhite || []).map(p => `<svg viewBox="0 0 45 45">${SVG_PIECES[p] || ""}</svg>`).join("");
+  const capB = (s.capturedByBlack || []).map(p => `<svg viewBox="0 0 45 45">${SVG_PIECES[p] || ""}</svg>`).join("");
+  const md = s.materialDiff || 0;
+  document.getElementById("capTop").innerHTML = flipped ? capW : capB;
+  document.getElementById("capBot").innerHTML = flipped ? capB : capW;
+  document.getElementById("advTop").textContent = flipped ? (md > 0 ? `+${md}` : "") : (md < 0 ? `+${-md}` : "");
+  document.getElementById("advBot").textContent = flipped ? (md < 0 ? `+${-md}` : "") : (md > 0 ? `+${md}` : "");
 
   // Eval bar
   const cp = Math.max(-1000, Math.min(1000, s.evalCp || 0));
@@ -1131,7 +1203,16 @@ async function onSquareClick(sq) {
 async function makeMove(uci) {
   busy = true;
   document.getElementById("feedbackBox").textContent = "Analyzing...";
-  try { renderState(await api("/api/move", { move: uci })); }
+  try {
+    const prevCaps = (S?.capturedByWhite?.length || 0) + (S?.capturedByBlack?.length || 0);
+    const next = await api("/api/move", { move: uci });
+    const nextCaps = (next.capturedByWhite?.length || 0) + (next.capturedByBlack?.length || 0);
+    if (next.feedbackKind === "bad") playSfx("blunder");
+    else if (nextCaps > prevCaps) playSfx("capture");
+    else if (next.feedbackKind === "good") playSfx("good");
+    else playSfx("move");
+    renderState(next);
+  }
   catch (e) { document.getElementById("feedbackBox").textContent = e.message; }
   busy = false;
 }
@@ -1200,6 +1281,7 @@ async function snapVision(reset = false) {
       playerColor: visPlayerColor,
       flipped: flip,
       showHints: document.getElementById("tglVisHints").classList.contains("on"),
+      overlay: document.getElementById("tglVisOverlay").classList.contains("on"),
       voice: document.getElementById("tglVisVoice").classList.contains("on"),
       reset,
     });
@@ -1242,22 +1324,96 @@ async function snapVision(reset = false) {
   }
 }
 
+function renderDrillArrows(arrows, flip) {
+  const svg = document.getElementById("drillArrowLayer");
+  if (!svg) return;
+  svg.querySelectorAll("line").forEach(e => e.remove());
+  for (const a of (arrows || [])) {
+    const f1 = "abcdefgh".indexOf(a.from[0]), r1 = Number(a.from[1]) - 1;
+    const f2 = "abcdefgh".indexOf(a.to[0]), r2 = Number(a.to[1]) - 1;
+    const x1 = (flip ? 7 - f1 : f1) * 100 + 50, y1 = (flip ? r1 : 7 - r1) * 100 + 50;
+    const x2 = (flip ? 7 - f2 : f2) * 100 + 50, y2 = (flip ? r2 : 7 - r2) * 100 + 50;
+    const col = a.color === "green" ? "#6ee7a8" : (a.color === "red" ? "#cc5446" : "#5cc2d6");
+    const mk = a.color === "green" ? "url(#dah-green)" : (a.color === "red" ? "url(#dah-red)" : "url(#dah-cyan)");
+    const line = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    line.setAttribute("x1", x1); line.setAttribute("y1", y1);
+    line.setAttribute("x2", x2); line.setAttribute("y2", y2);
+    line.setAttribute("stroke", col); line.setAttribute("stroke-width", "15");
+    line.setAttribute("stroke-linecap", "round"); line.setAttribute("marker-end", mk);
+    svg.appendChild(line);
+  }
+}
+
 async function loadDrills() {
   const data = await api("/api/drills");
   drills = data.drills || [];
-  drillIdx = 0;
+  drillIdx = 0; drillSel = null; drillSolved = 0; drillTried = 0; drillRevealed = false;
+  document.getElementById("drillScorePill").textContent = `SOLVED ${drillSolved}/${drills.length}`;
   if (!drills.length) {
-    document.getElementById("drillSummary").textContent = "No mistakes logged yet — play a game and every slip becomes a drill.";
+    document.getElementById("drillSummary").textContent = "No mistakes logged yet — play a game and every slip becomes a puzzle.";
+    document.getElementById("drillStats").textContent = "Deck empty.";
+    renderDrillArrows([], false);
     renderGrid(document.getElementById("drillBoard"), "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
     return;
   }
+  const sum = data.summary || {};
+  const tStr = Object.entries(sum.themes || {}).map(([k,v]) => `${k}=${v}`).join(" · ");
+  const tips = (sum.tips || []).map(t => "• " + t).join("\n");
+  document.getElementById("drillStats").textContent = `Themes: ${tStr || "-"}\n${tips}`;
   showDrill();
 }
+
 function showDrill() {
+  if (!drills.length) return;
   if (drillIdx >= drills.length) drillIdx = 0;
+  drillSel = null; drillRevealed = false;
   const d = drills[drillIdx];
-  renderGrid(document.getElementById("drillBoard"), d.fen, { flipped: d.fen.includes(" b ") });
-  document.getElementById("drillSummary").textContent = `Drill ${drillIdx + 1}/${drills.length} [${d.quality.toUpperCase()} · ${d.theme}] — You played ${d.played}. Best: ${d.best}. ${d.lesson}`;
+  const flip = d.fen.includes(" b ");
+  const side = flip ? "Black" : "White";
+  renderDrillArrows([], flip);
+  renderGrid(document.getElementById("drillBoard"), d.fen, {
+    flipped: flip, onClick: onDrillClick,
+    onDrop: (from, to) => { drillSel = from; onDrillClick(to); },
+  });
+  const box = document.getElementById("drillSummary");
+  box.className = "feedback-box";
+  box.textContent = `Puzzle ${drillIdx + 1}/${drills.length} (${side} to move) — Earlier you played ${d.played} (${d.quality}). Find the better move!`;
+}
+
+function onDrillClick(sq) {
+  if (!drills.length) return;
+  const d = drills[drillIdx];
+  const flip = d.fen.includes(" b ");
+  const legal = d.legalMoves || {};
+  if (drillSel) {
+    const opts = (legal[drillSel] || []).filter(m => m.slice(0, 2) === sq);
+    if (opts.length) {
+      const attempt = drillSel + opts[0];
+      drillSel = null;
+      const box = document.getElementById("drillSummary");
+      if (!drillRevealed) drillTried++;
+      if (attempt.slice(0, 4) === d.best.slice(0, 4)) {
+        if (!drillRevealed) drillSolved++;
+        drillRevealed = true;
+        playSfx("good");
+        box.className = "feedback-box good";
+        box.textContent = `✓ Solved! ${d.best} — ${d.lesson}`;
+        renderDrillArrows([{ from: d.best.slice(0,2), to: d.best.slice(2,4), color: "green" }], flip);
+      } else {
+        playSfx("blunder");
+        box.className = "feedback-box warn";
+        box.textContent = `Not quite (${attempt}). Try again, or click HINT ARROW / REVEAL ANSWER.`;
+      }
+      document.getElementById("drillScorePill").textContent = `SOLVED ${drillSolved}/${drills.length}`;
+      renderGrid(document.getElementById("drillBoard"), d.fen, { flipped: flip, onClick: onDrillClick });
+      return;
+    }
+  }
+  drillSel = legal[sq] ? sq : null;
+  renderGrid(document.getElementById("drillBoard"), d.fen, {
+    flipped: flip, selected: drillSel, targets: drillSel ? (legal[drillSel] || []) : [],
+    onClick: onDrillClick,
+  });
 }
 
 async function init() {
@@ -1304,6 +1460,38 @@ async function init() {
   document.getElementById("btnUndo").onclick = async () => { selectedSq = null; renderState(await api("/api/undo", {})); };
   document.getElementById("btnFlip").onclick = () => { flipped = !flipped; renderState(S); };
   document.getElementById("btnAskNav").onclick = () => switchTab("discuss");
+  document.getElementById("btnPgn").onclick = () => { window.location.href = "/api/pgn"; };
+  document.getElementById("tglSfx").onclick = e => { sfxOn = !sfxOn; e.target.classList.toggle("on", sfxOn); if (sfxOn) playSfx("move"); };
+  document.getElementById("btnPingLlm").onclick = async () => {
+    const r = await api("/api/llm/ping", { llmUrl: document.getElementById("llmUrl").value, apiKey: document.getElementById("llmKey").value });
+    document.getElementById("chatFeed").insertAdjacentHTML("beforeend", `<div class="bubble coach"><div class="bubble-meta">LLM PING</div>${r.status}</div>`);
+  };
+  document.getElementById("btnClearChat").onclick = () => {
+    document.getElementById("chatFeed").innerHTML = `<div class="bubble coach"><div class="bubble-meta">NAVI // CLEARED</div>Chat cleared. Ask anything about the live board or screen-shared game.</div>`;
+  };
+  document.getElementById("tglVisOverlay").onclick = e => e.target.classList.toggle("on");
+  document.getElementById("btnDrillHint").onclick = () => {
+    if (!drills.length) return;
+    const d = drills[drillIdx];
+    renderDrillArrows([{ from: d.best.slice(0,2), to: d.best.slice(2,4), color: "cyan" }], d.fen.includes(" b "));
+  };
+  document.getElementById("btnDrillReveal").onclick = () => {
+    if (!drills.length) return;
+    drillRevealed = true;
+    const d = drills[drillIdx];
+    document.getElementById("drillSummary").textContent = `Answer: ${d.best} (${d.theme}) — ${d.lesson}`;
+    renderDrillArrows([{ from: d.best.slice(0,2), to: d.best.slice(2,4), color: "cyan" }], d.fen.includes(" b "));
+  };
+  document.getElementById("btnClearJournal").onclick = async () => {
+    if (confirm("Clear all logged mistakes from live_journal.jsonl?")) {
+      await api("/api/drills/clear", {});
+      loadDrills();
+    }
+  };
+  document.getElementById("btnTestVoice").onclick = async () => {
+    const r = await api("/api/voice/test", {});
+    document.getElementById("sysBox").textContent = `Voice test dispatched via backend: ${r.backend}`;
+  };
   document.getElementById("btnCopyFen").onclick = () => navigator.clipboard?.writeText(S.fen);
   document.getElementById("btnLoadFen").onclick = async () => {
     const f = prompt("Paste FEN:", S.fen);

@@ -184,6 +184,67 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(len(coach.journal), j_before)
             self.assertIsNotNone(r3.best)  # Back to White's turn -> hint ready!
 
+    def test_web_api_end_to_end(self):
+        import json
+        import urllib.request
+        from coach.web_server import start_server
+
+        srv, url, _ev, state = start_server()
+        try:
+            def get(path):
+                return urllib.request.urlopen(url + path, timeout=15).read().decode("utf-8")
+
+            def post(path, body):
+                req = urllib.request.Request(
+                    url + path,
+                    data=json.dumps(body).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                return json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+
+            st = json.loads(get("api/state"))
+            self.assertIn("capturedByWhite", st)
+            self.assertIn("materialDiff", st)
+
+            # Move -> hint -> undo -> PGN export
+            mv = post("api/move", {"move": "e2e4"})
+            self.assertGreaterEqual(len(mv["history"]), 1)
+            pgn = get("api/pgn")
+            self.assertIn("1. e2e4", pgn)
+
+            hint = post("api/hint", {})
+            self.assertTrue(hint["arrows"])
+            undone = post("api/undo", {})
+            self.assertEqual(len(undone["history"]), 0)
+
+            # Discuss endgame awareness
+            post("api/new", {"fen": "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1", "mode": "analysis"})
+            d = post("api/discuss", {"question": "What's the plan?", "source": "play"})
+            self.assertIn("KQ vs K", d["reply"])
+
+            # Vision reset
+            self.assertTrue(post("api/vision/reset", {})["ok"])
+            self.assertTrue(post("api/llm/ping", {"llmUrl": ""})["status"])
+        finally:
+            if state._vision_overlay is not None:
+                state._vision_overlay.close()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_calibrate_overwrite_and_explicit_bbox(self):
+        import tempfile
+        from coach.screen_reader.calibrate import calibrate
+        from tests.helpers.board_render import render_board
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img = render_board(Board())
+            bbox = (0, 0, img.width, img.height)
+            s1 = calibrate(img, Board.START_FEN, tmp, theme="t", bbox=bbox, overwrite=True)
+            s2 = calibrate(img, Board.START_FEN, tmp, theme="t", bbox=bbox, overwrite=True)
+            self.assertEqual(len(s1), 12)
+            self.assertEqual(len(s2), 12)
+
 
 if __name__ == "__main__":
     unittest.main()

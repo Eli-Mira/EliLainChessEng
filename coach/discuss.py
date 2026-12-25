@@ -48,6 +48,26 @@ def _hanging_squares(board, color):
     return hung
 
 
+def _endgame_label(board):
+    counts = {"P": 0, "N": 0, "B": 0, "R": 0, "Q": 0, "p": 0, "n": 0, "b": 0, "r": 0, "q": 0}
+    for sq in BOARD_SQUARES:
+        pc = board.squares[sq]
+        if pc in counts:
+            counts[pc] += 1
+    non_pawn = sum(counts[k] for k in ("N", "B", "R", "Q", "n", "b", "r", "q"))
+    if non_pawn > 4:
+        return ""
+    if non_pawn == 0:
+        return "Pawn Endgame (focus on opposition & king activity)"
+    if (counts["Q"] + counts["q"]) == 1 and non_pawn == 1:
+        return "KQ vs K Endgame (box the enemy king to a corner, avoid stalemate)"
+    if (counts["R"] + counts["r"]) == 1 and non_pawn == 1:
+        return "KR vs K Endgame (use opposition and cut the king off by rank/file)"
+    if counts["R"] >= 1 and counts["r"] >= 1 and (counts["Q"] + counts["q"] + counts["N"] + counts["n"] + counts["B"] + counts["b"]) == 0:
+        return "Rook Endgame (activate your rook behind passed pawns)"
+    return "Endgame (centralize your king and push passed pawns)"
+
+
 def _position_facts(board, depth=6, tt=None, last_feedback=""):
     tt = tt or TranspositionTable()
     use_d = max(depth, 6) if native.is_available() else min(depth, 4)
@@ -57,6 +77,7 @@ def _position_facts(board, depth=6, tt=None, last_feedback=""):
     w_mat, b_mat = _material_balance(board)
     diff = (w_mat - b_mat) / 100.0
     opening = book.opening_name(board)
+    endgame = _endgame_label(board)
     my_hung = _hanging_squares(board, board.side_to_move)
     opp_hung = _hanging_squares(board, board.side_to_move ^ 1)
     in_check = board.in_check(board.side_to_move)
@@ -73,6 +94,7 @@ def _position_facts(board, depth=6, tt=None, last_feedback=""):
         "top3": top3,
         "mat_diff": diff,
         "opening": opening,
+        "endgame": endgame,
         "my_hung": my_hung,
         "opp_hung": opp_hung,
         "in_check": in_check,
@@ -119,7 +141,9 @@ def answer_offline(question, facts):
 
     if any(w in q for w in ("open", "plan", "idea", "strategy", "help", "what should", "hint", "best")):
         bits = []
-        if facts["opening"]:
+        if facts.get("endgame"):
+            bits.append(f"Phase: {facts['endgame']}.")
+        elif facts["opening"]:
             bits.append(f"Opening: {facts['opening']}.")
         bits.append(f"Best move for {side}: {best} ({ev}).")
         if facts["opp_hung"]:

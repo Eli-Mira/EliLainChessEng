@@ -23,7 +23,7 @@ def _is_interactive():
 
 
 def _hide_console():
-    """Hide the attached Windows console when launching the visual GUI."""
+    """Detach/hide the attached Windows console when launching the visual GUI."""
     if sys.platform != "win32":
         return
     try:
@@ -31,6 +31,7 @@ def _hide_console():
         hwnd = ctypes.windll.kernel32.GetConsoleWindow()
         if hwnd:
             ctypes.windll.user32.ShowWindow(hwnd, 0)  # SW_HIDE
+        ctypes.windll.kernel32.FreeConsole()
     except Exception:
         pass
 

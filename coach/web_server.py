@@ -91,6 +91,41 @@ def _image_to_bmp_data_uri(image) -> str:
     return "data:image/bmp;base64," + base64.b64encode(out).decode("ascii")
 
 
+def _compute_captured(board: Board) -> tuple[list[str], list[str], int]:
+    """Return (white_captured_black, black_captured_white, mat_diff_cp)."""
+    start_counts = {"P": 8, "N": 2, "B": 2, "R": 2, "Q": 1, "p": 8, "n": 2, "b": 2, "r": 2, "q": 1}
+    vals = {"P": 1, "N": 3, "B": 3, "R": 5, "Q": 9}
+    cur = {k: 0 for k in start_counts}
+    for sq in board.squares:
+        if sq in cur:
+            cur[sq] += 1
+    w_cap, b_cap = [], []
+    for k in ("Q", "R", "B", "N", "P"):
+        w_cap.extend([k.lower()] * max(0, start_counts[k.lower()] - cur[k.lower()]))
+        b_cap.extend([k] * max(0, start_counts[k] - cur[k]))
+    w_mat = sum(cur[k] * vals[k] for k in vals)
+    b_mat = sum(cur[k.lower()] * vals[k] for k in vals)
+    return w_cap, b_cap, w_mat - b_mat
+
+
+def _build_pgn(moves: list[str], start_fen: str, result: str = "*") -> str:
+    headers = [
+        '[Event "EliLainChessEng // Layer 07"]',
+        '[Site "Local"]',
+        f'[Result "{result}"]',
+    ]
+    if start_fen != Board.START_FEN:
+        headers.append('[SetUp "1"]')
+        headers.append(f'[FEN "{start_fen}"]')
+    body = []
+    for i, uci in enumerate(moves):
+        if i % 2 == 0:
+            body.append(f"{i // 2 + 1}.")
+        body.append(uci)
+    body.append(result)
+    return "\n".join(headers) + "\n\n" + " ".join(body) + "\n"
+
+
 def _find_browser() -> str | None:
     candidates = [
         r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
@@ -217,6 +252,14 @@ class CoachState:
         in_chk_sq = ""
         if self.board.in_check(self.board.side_to_move):
             in_chk_sq = square_name(self.board.king_sq[self.board.side_to_move])
+        w_cap, b_cap, mat_diff = _compute_captured(self.board)
+        tpl_count = 0
+        try:
+            tp = Path(self.vision_templates)
+            if tp.exists():
+                tpl_count = sum(1 for f in tp.rglob("*.png"))
+        except OSError:
+            pass
         return {
             "engine": ENGINE_NAME,
             "version": ENGINE_VERSION,
@@ -227,6 +270,9 @@ class CoachState:
             "history": list(self.history),
             "lastMove": self.last_move,
             "arrows": list(self.arrows),
+            "capturedByWhite": w_cap,
+            "capturedByBlack": b_cap,
+            "materialDiff": mat_diff,
             "opening": book.opening_name(self.board) or "",
             "evalCp": self.eval_cp,
             "evalText": self.eval_text,
@@ -259,11 +305,13 @@ class CoachState:
                 "voiceBackend": tts.choose_backend() or "fallback",
                 "journalPath": str(self.journal_path),
                 "journalCount": self._journal_count(),
+                "templatesCount": tpl_count,
                 "visionRegion": list(self.vision_region) if self.vision_region else None,
                 "visionTemplates": self.vision_templates,
                 "visionCastling": self.vision_castling,
                 "visionFlipped": self.vision_flipped,
                 "visionFen": self.vision_board.to_fen() if self.vision_board else "",
+                "overlayActive": self._vision_overlay is not None,
             },
         }
 
@@ -465,6 +513,16 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                 with state.lock:
                     snap = state.snapshot()
                 self._send_json(snap)
+            elif path == "/api/pgn":
+                with state.lock:
+                    pgn = _build_pgn(state.history, state.start_fen)
+                data = pgn.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-chess-pgn; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="elilain_game.pgn"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
             elif path == "/api/drills":
                 entries = []
                 if state.journal_path.exists():
@@ -477,21 +535,28 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                                 pass
                 plan = build_review(entries)
                 summary = summarize(plan)
-                self._send_json({
-                    "summary": summary,
-                    "drills": [
-                        {
-                            "fen": e.fen,
-                            "played": e.played,
-                            "best": e.best,
-                            "loss": e.loss,
-                            "quality": e.quality,
-                            "theme": e.theme,
-                            "lesson": e.lesson,
-                        }
-                        for e in plan
-                    ],
-                })
+                drills_out = []
+                for e in plan:
+                    legal_map: dict[str, list[str]] = {}
+                    try:
+                        db = Board(e.fen)
+                        for m in generate_legal_moves(db):
+                            legal_map.setdefault(square_name(m.from_sq), []).append(
+                                square_name(m.to_sq) + (m.promo.lower() if m.promo else "")
+                            )
+                    except ValueError:
+                        pass
+                    drills_out.append({
+                        "fen": e.fen,
+                        "played": e.played,
+                        "best": e.best,
+                        "loss": e.loss,
+                        "quality": e.quality,
+                        "theme": e.theme,
+                        "lesson": e.lesson,
+                        "legalMoves": legal_map,
+                    })
+                self._send_json({"summary": summary, "drills": drills_out})
             else:
                 self._send_json({"error": "not found"}, 404)
 
@@ -576,6 +641,7 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                         flipped = bool(body.get("flipped", player_color == "b"))
                         show_hints = bool(body.get("showHints", state.vision_show_hints))
                         use_voice = bool(body.get("voice", state.vision_voice))
+                        use_overlay = bool(body.get("overlay", False))
                         reset_req = bool(body.get("reset", False))
 
                         state.vision_templates = tpl_dir
@@ -645,6 +711,27 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                             if use_voice and res.kind in ("good", "inaccuracy", "blunder", "hint", "opponent"):
                                 tts.speak(res.tip, async_mode=True)
 
+                            # Drive real Windows click-through arrow overlay if enabled
+                            with state.lock:
+                                if use_overlay:
+                                    ov = state._vision_overlay
+                                    bbox = (x, y, x + w, y + h)
+                                    if ov is None or ov.board_bbox != bbox or ov.flipped != flipped:
+                                        if ov is not None:
+                                            ov.close()
+                                        ov = Overlay(bbox, flipped=flipped)
+                                        state._vision_overlay = ov
+                                        threading.Thread(target=ov.run, daemon=True).start()
+                                    ov_arrows = []
+                                    if res.previous_best is not None and res.kind in ("inaccuracy", "blunder"):
+                                        ov_arrows.append(Arrow(res.previous_best.from_sq, res.previous_best.to_sq, color="#5cc2d6"))
+                                    elif res.best is not None and res.is_player_turn and show_hints:
+                                        ov_arrows.append(Arrow(res.best.from_sq, res.best.to_sq, color="#5cc2d6"))
+                                    ov.set_arrows(ov_arrows)
+                                elif state._vision_overlay is not None:
+                                    state._vision_overlay.close()
+                                    state._vision_overlay = None
+
                             entry = {
                                 "kind": res.kind,
                                 "played": str(res.played) if res.played else "",
@@ -688,9 +775,44 @@ def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Ev
                         self._send_json({"error": "Snap a board region first."}, 400)
                         return
                     fen = (body.get("fen") or Board.START_FEN).strip()
-                    theme = (body.get("theme") or "custom").strip()
-                    saved = calibrate(frame, fen, tpl_dir, theme=theme, flipped=flipped)
+                    theme = (body.get("theme") or "default").strip()
+                    bbox = (0, 0, frame.width, frame.height)
+                    saved = calibrate(frame, fen, tpl_dir, theme=theme,
+                                      bbox=bbox, flipped=flipped, overwrite=True)
+                    with state.lock:
+                        state.vision_coach = None
                     self._send_json({"saved": sum(saved.values()), "path": f"{tpl_dir}/{theme}"})
+                elif path == "/api/drills/clear":
+                    try:
+                        if state.journal_path.exists():
+                            state.journal_path.write_text("", encoding="utf-8")
+                    except OSError as err:
+                        self._send_json({"error": str(err)}, 500)
+                        return
+                    self._send_json({"ok": True})
+                elif path == "/api/voice/test":
+                    backend = tts.choose_backend()
+                    tts.speak("Copland O S online. Layer 7 connected.", async_mode=True)
+                    self._send_json({"ok": True, "backend": backend or "fallback"})
+                elif path == "/api/llm/ping":
+                    import urllib.error
+                    import urllib.request
+                    url = (body.get("llmUrl") or "").strip()
+                    if not url:
+                        self._send_json({"ok": False, "status": "No URL configured (offline engine coach active)"})
+                        return
+                    base = url.split("/chat/completions")[0].rstrip("/") + "/models"
+                    headers = {}
+                    if body.get("apiKey"):
+                        headers["Authorization"] = f"Bearer {body['apiKey'].strip()}"
+                    try:
+                        req = urllib.request.Request(base, headers=headers)
+                        with urllib.request.urlopen(req, timeout=3.0) as resp:
+                            self._send_json({"ok": True, "status": f"ONLINE ({resp.status})"})
+                    except urllib.error.HTTPError as he:
+                        self._send_json({"ok": False, "status": f"HTTP {he.code} (check API key)"})
+                    except Exception as ex:
+                        self._send_json({"ok": False, "status": f"Offline ({ex})"})
                 elif path == "/api/selftest":
                     nat = native.get_native()
                     if nat is not None:
@@ -748,7 +870,7 @@ def start_server():
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    return server, f"http://127.0.0.1:{port}/", stop_event
+    return server, f"http://127.0.0.1:{port}/", stop_event, state
 
 
 def run_web_ui():
@@ -758,7 +880,7 @@ def run_web_ui():
         run_gui()
         return
 
-    server, url, stop_event = start_server()
+    server, url, stop_event, state = start_server()
     profile_dir = tempfile.mkdtemp(prefix="elilain_ui_")
     proc = subprocess.Popen(
         [
@@ -777,6 +899,9 @@ def run_web_ui():
         while proc.poll() is None and not stop_event.is_set():
             time.sleep(0.25)
     finally:
+        if state._vision_overlay is not None:
+            state._vision_overlay.close()
+            state._vision_overlay = None
         nat = native.get_native()
         if nat is not None:
             nat.close()

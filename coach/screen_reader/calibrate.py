@@ -23,7 +23,7 @@ from .image import save_png
 from .locate import find_board_bbox
 
 
-def calibrate(image, fen, out_dir, theme="default", bbox=None, flipped=False):
+def calibrate(image, fen, out_dir, theme="default", bbox=None, flipped=False, overwrite=False):
     """Save per-square piece crops as templates; returns a count summary."""
     board = Board(fen)  # validates the FEN before writing anything
     bbox = bbox if bbox is not None else find_board_bbox(image)
@@ -47,7 +47,7 @@ def calibrate(image, fen, out_dir, theme="default", bbox=None, flipped=False):
 
             code = ("w" if piece.isupper() else "b") + piece.upper()
             target = out / f"{code}.png"
-            if target.exists():
+            if target.exists() and not overwrite:
                 continue  # first sample wins; keeps calibration deterministic
 
             cell = region.crop(int(col * cell_w), int(row * cell_h),
