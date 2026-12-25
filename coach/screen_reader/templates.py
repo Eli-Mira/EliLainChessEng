@@ -21,7 +21,7 @@ user's own screen -- piece art belongs to whoever made it.
 from pathlib import Path
 from typing import NamedTuple
 
-from .features import alpha_mask, binarize, normalize_mask
+from .features import binarize, cell_mask, glyph_tone, normalize_mask
 from .image import load_png
 
 PIECE_LETTERS = "PNBRQK"
@@ -33,6 +33,7 @@ class PieceTemplate(NamedTuple):
     color: str    # 'w' or 'b'
     theme: str
     mask: tuple   # flat normalized occupancy mask
+    tone: float = 0.0  # mean luminance of the glyph pixels
 
 
 def _load_theme(directory, theme):
@@ -42,8 +43,10 @@ def _load_theme(directory, theme):
         if len(code) != 2 or code[0] not in "wb" or code[1].upper() not in PIECE_LETTERS:
             continue
         image = load_png(path)
-        mask = binarize(normalize_mask(alpha_mask(image)))
-        templates.append(PieceTemplate(code, code[0], theme, mask))
+        inner, mask = cell_mask(image)
+        shape = binarize(normalize_mask(mask))
+        tone = glyph_tone(inner, mask)
+        templates.append(PieceTemplate(code, code[0], theme, shape, tone))
 
     if not templates:
         raise ValueError(

@@ -1,10 +1,10 @@
 """Screenshot -> FEN.
 
-Pipeline: locate the board -> split it into 8x8 cells -> per cell build
-an occupancy mask against that square's background colour -> match the
-mask against the piece templates (shape IoU, with a small penalty when
-the template's colour disagrees with the observed pixel brightness) ->
-assemble a FEN.
+Pipeline: locate the board -> split it into 8x8 cells -> per cell trim
+the border, estimate the square colour from the cell corners, build an
+occupancy mask against that colour -> match the mask against the piece
+templates (shape IoU, plus a penalty when the observed glyph brightness
+disagrees with the template's brightness) -> assemble a FEN.
 
 Castling rights and en passant cannot be seen on a board image, so they
 are parameters (the app tracks them from the move history), as is the
@@ -13,8 +13,7 @@ side to move and the board orientation.
 
 from typing import NamedTuple
 
-from .features import binarize, iou, normalize_mask, occupancy_mask
-from .image import luminance
+from .features import binarize, cell_mask, glyph_tone, iou, normalize_mask
 from .locate import find_board_bbox
 from .templates import load_templates
 
@@ -22,8 +21,10 @@ from .templates import load_templates
 MIN_PIECE_BUCKETS = 6
 # Below this IoU the best match is treated as an unknown artefact.
 MIN_CONFIDENCE = 0.30
-# Penalty added to a template's distance when its colour is wrong.
-COLOR_PENALTY = 0.15
+# Weight of the brightness difference (0..1) between cell and template.
+# Small enough that shape always wins, big enough to break w/b ties even
+# when a dark piece sits on a dark square.
+TONE_WEIGHT = 0.5
 
 
 class Recognition(NamedTuple):
@@ -36,28 +37,17 @@ class Recognition(NamedTuple):
 
 def _classify(cell, templates):
     """Best template for a cell: (code, theme, iou) or (None, theme, iou)."""
-    background = cell.get(0, 0)
-    mask = occupancy_mask(cell, background)
+    inner, mask = cell_mask(cell)
     shape = binarize(normalize_mask(mask))
     if sum(shape) < MIN_PIECE_BUCKETS:
         return None, None, 0.0
 
-    # Average brightness of the glyph pixels vs the square, used only to
-    # break w/b ties: white pieces are lighter than the square, black darker.
-    piece_lum = 0.0
-    count = 0
-    for y in range(cell.height):
-        for x in range(cell.width):
-            if mask[y][x]:
-                piece_lum += luminance(cell.get(x, y))
-                count += 1
-    piece_lum /= count
-    observed_color = "w" if piece_lum >= luminance(background) else "b"
+    tone = glyph_tone(inner, mask)
 
     best_code, best_theme, best_iou, best_distance = None, None, 0.0, float("inf")
     for template in templates:
         overlap = iou(shape, template.mask)
-        distance = 1.0 - overlap + (0.0 if template.color == observed_color else COLOR_PENALTY)
+        distance = 1.0 - overlap + abs(tone - template.tone) / 255.0 * TONE_WEIGHT
         if distance < best_distance:
             best_code, best_theme = template.code, template.theme
             best_distance, best_iou = distance, overlap
