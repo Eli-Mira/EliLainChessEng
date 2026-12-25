@@ -27,12 +27,14 @@ fifty-move-rule scores can be slightly off in rare positions.
 import time
 from typing import NamedTuple
 
+from . import book
 from .core import (
     PAWN, KNIGHT, BISHOP, ROOK, QUEEN, BOARD_SQUARES, CAPTURE,
     EN_PASSANT, PROMOTION, Move, piece_color,
 )
 from .eval import evaluate, material_value
-from .movegen import generate_legal_moves
+from .movegen import generate_captures, generate_legal_moves
+from .strength import choose_move
 from .tt import TranspositionTable
 
 INF = 1_000_000
@@ -47,6 +49,7 @@ class SearchInfo(NamedTuple):
     best_move: Move | None
     nodes: int
     time: float
+    pv: tuple[Move, ...] = ()
 
 
 class SearchResult(NamedTuple):
@@ -55,6 +58,8 @@ class SearchResult(NamedTuple):
     depth: int
     nodes: int
     time: float
+    pv: tuple[Move, ...] = ()
+    root_scores: tuple[tuple[int, Move], ...] = ()
 
 
 class _SearchStopped(Exception):
@@ -103,6 +108,7 @@ class _Search:
         # (side, from, to).
         self.killers = [[None, None] for _ in range(MAX_PLY)]
         self.history = {}
+        self._rep_counts = {}
 
     # -- infrastructure ------------------------------------------------
 
@@ -168,22 +174,29 @@ class _Search:
         self.check_stop()
         board = self.board
         in_check = board.in_check(board.side_to_move)
+        stand_pat = -INF
 
         if not in_check:
-            # Standing pat is only allowed when not in check: in check,
-            # every legal reply is a forced evasion, not a quiet option.
             stand_pat = evaluate(board)
             if stand_pat >= beta:
                 return beta
             if stand_pat > alpha:
                 alpha = stand_pat
-            moves = [m for m in generate_legal_moves(board) if m.flags & (CAPTURE | PROMOTION)]
+            moves = generate_captures(board)
         else:
             moves = generate_legal_moves(board)
             if not moves:
                 return -MATE + ply  # checkmate at the horizon
 
+        squares = board.squares
         for move in self.order_moves(moves):
+            # Delta pruning: skip captures that cannot plausibly raise alpha.
+            if not in_check and not move.promo:
+                victim = PAWN if (move.flags & EN_PASSANT) else squares[move.to_sq]
+                gain = material_value(victim) if victim is not None else 0
+                if stand_pat + gain + 200 < alpha:
+                    continue
+
             board.make_move(move)
             score = -self.quiescence(-beta, -alpha, ply + 1)
             board.unmake_move()
@@ -201,14 +214,23 @@ class _Search:
         self.check_stop()
         board = self.board
 
+        in_check = board.in_check(board.side_to_move)
+        # Check extension: never cut off search right in the middle of a check.
+        if in_check and ply < MAX_PLY - 4:
+            depth += 1
+
         if depth <= 0:
             return self.quiescence(alpha, beta, ply)
 
-        if board.halfmove >= 100 and not board.in_check(board.side_to_move):
+        if board.halfmove >= 100 and not in_check:
             return 0  # fifty-move rule (a mate on the 100th halfmove still counts)
 
-        alpha_orig = alpha
         key = board.hash
+        # Repetition check: avoid giving away wins / spot perpetual draws.
+        if ply > 0 and self._rep_counts.get(key, 0) >= 1:
+            return 0
+
+        alpha_orig = alpha
         entry = self.tt.probe(key)
         tt_move = None
         if entry is not None:
@@ -222,12 +244,16 @@ class _Search:
                 if entry.flag == TranspositionTable.UPPER and score <= alpha:
                     return score
 
-        in_check = board.in_check(board.side_to_move)
+        # Reverse futility pruning (static null-move) on shallow non-PV nodes.
+        is_pv = (beta - alpha) > 1
+        if (not is_pv and not in_check and depth <= 2
+                and abs(beta) < MATE_THRESHOLD):
+            static_eval = evaluate(board)
+            margin = 120 * depth
+            if static_eval - margin >= beta:
+                return static_eval
 
-        # Null-move pruning: passing the turn is a free tempo loss, so if
-        # the opponent cannot reach beta even after we pass, the real
-        # position must fail high too. Not allowed in check, and not in
-        # pawn-only endgames where zugzwang makes "passing" misleading.
+        # Null-move pruning.
         if (allow_null and not in_check and depth >= 3
                 and self._has_non_pawn_material(board, board.side_to_move)):
             board.make_null_move()
@@ -238,50 +264,53 @@ class _Search:
 
         moves = generate_legal_moves(board)
         if not moves:
-            # Mate is scored relative to the root so the engine prefers
-            # faster mates (smaller ply = better score).
             return -MATE + ply if in_check else 0
 
+        self._rep_counts[key] = self._rep_counts.get(key, 0) + 1
         best = -INF
         best_move = None
         first = True
         move_number = 0
 
-        for move in self.order_moves(moves, ply, tt_move):
-            move_number += 1
-            board.make_move(move)
+        try:
+            for move in self.order_moves(moves, ply, tt_move):
+                move_number += 1
+                board.make_move(move)
 
-            if first:
-                score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
-            else:
-                # LMR: late quiet moves at real depth are unlikely to be
-                # best; search them a ply shallower and re-search fully
-                # only when they raise alpha.
-                reduction = 0
-                if (depth >= 3 and move_number > 3 and not in_check
-                        and not move.flags & (CAPTURE | PROMOTION)):
-                    killers = self.killers[ply] if ply < MAX_PLY else (None, None)
-                    if move != killers[0] and move != killers[1]:
-                        reduction = 1
-
-                # PVS zero-window probe.
-                score = -self.negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
-                if reduction and score > alpha:
-                    score = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
-                if alpha < score < beta:
+                if first:
                     score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
+                else:
+                    reduction = 0
+                    if (depth >= 3 and move_number > 3 and not in_check
+                            and not move.flags & (CAPTURE | PROMOTION)):
+                        killers = self.killers[ply] if ply < MAX_PLY else (None, None)
+                        if move != killers[0] and move != killers[1]:
+                            reduction = 2 if (depth >= 5 and move_number > 8) else 1
 
-            board.unmake_move()
-            first = False
+                    # PVS zero-window probe.
+                    score = -self.negamax(depth - 1 - reduction, -alpha - 1, -alpha, ply + 1)
+                    if reduction and score > alpha:
+                        score = -self.negamax(depth - 1, -alpha - 1, -alpha, ply + 1)
+                    if alpha < score < beta:
+                        score = -self.negamax(depth - 1, -beta, -alpha, ply + 1)
 
-            if score > best:
-                best = score
-                best_move = move
-                if score > alpha:
-                    alpha = score
-                    if alpha >= beta:
-                        self._remember_cutoff(move, depth, ply)
-                        break  # fail-high: opponent would avoid this line
+                board.unmake_move()
+                first = False
+
+                if score > best:
+                    best = score
+                    best_move = move
+                    if score > alpha:
+                        alpha = score
+                        if alpha >= beta:
+                            self._remember_cutoff(move, depth, ply)
+                            break
+        finally:
+            cnt = self._rep_counts.get(key, 1) - 1
+            if cnt <= 0:
+                self._rep_counts.pop(key, None)
+            else:
+                self._rep_counts[key] = cnt
 
         flag = (TranspositionTable.EXACT if alpha_orig < best < beta
                 else TranspositionTable.LOWER if best >= beta
@@ -290,63 +319,148 @@ class _Search:
                       best_move if alpha_orig < best else None)
         return best
 
-    def search_root(self, depth, previous_best=None):
+    def search_root(self, depth, previous_best=None, exact_scores=False,
+                    alpha=-INF, beta=INF):
         board = self.board
-        alpha, beta = -INF, INF
+        orig_alpha = alpha
         best_score, best_move = -INF, None
+        scores = []
 
         moves = generate_legal_moves(board)
         if not moves:
-            return (-MATE if board.in_check(board.side_to_move) else 0), None
+            return (-MATE if board.in_check(board.side_to_move) else 0), None, []
 
         moves = self.order_moves(moves)
         if previous_best is not None and previous_best in moves:
             moves.remove(previous_best)
             moves.insert(0, previous_best)
 
-        for move in moves:
-            board.make_move(move)
-            score = -self.negamax(depth - 1, -beta, -alpha, 1)
-            board.unmake_move()
+        root_key = board.hash
+        self._rep_counts[root_key] = self._rep_counts.get(root_key, 0) + 1
+        try:
+            for idx, move in enumerate(moves):
+                board.make_move(move)
+                if exact_scores:
+                    score = -self.negamax(depth - 1, -INF, INF, 1)
+                elif idx == 0:
+                    score = -self.negamax(depth - 1, -beta, -alpha, 1)
+                else:
+                    score = -self.negamax(depth - 1, -alpha - 1, -alpha, 1)
+                    if alpha < score < beta:
+                        score = -self.negamax(depth - 1, -beta, -alpha, 1)
+                board.unmake_move()
+                scores.append((score, move))
 
-            if score > best_score:
-                best_score, best_move = score, move
-                if score > alpha:
-                    alpha = score
+                if score > best_score:
+                    best_score, best_move = score, move
+                    if not exact_scores and score > alpha:
+                        alpha = score
+        finally:
+            cnt = self._rep_counts.get(root_key, 1) - 1
+            if cnt <= 0:
+                self._rep_counts.pop(root_key, None)
+            else:
+                self._rep_counts[root_key] = cnt
 
-        return best_score, best_move
+        if not exact_scores and best_score <= orig_alpha:
+            return best_score, best_move, scores
+        return best_score, best_move, scores
 
 
-def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None):
-    """Iterative-deepening alpha-beta.
+def extract_pv(board, tt, root_move=None, max_len=12):
+    """Walk the transposition table from ``root_move`` to build a PV line."""
+    pv = []
+    seen = set()
+    history = board.history_length
+    try:
+        if root_move is not None:
+            if root_move not in generate_legal_moves(board):
+                return ()
+            seen.add(board.hash)
+            pv.append(root_move)
+            board.make_move(root_move)
+        while len(pv) < max_len and tt is not None:
+            key = board.hash
+            if key in seen:
+                break
+            entry = tt.probe(key)
+            if entry is None or entry.move is None:
+                break
+            if entry.move not in generate_legal_moves(board):
+                break
+            seen.add(key)
+            pv.append(entry.move)
+            board.make_move(entry.move)
+    finally:
+        board.unwind(history)
+    return tuple(pv)
 
-    ``info`` is called after each completed depth with a SearchInfo,
-    which the UCI layer formats as an info line. ``tt`` can be shared
-    across searches of the same game to keep its cache warm.
-    """
+
+def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None,
+           strength=None, rng=None, exact_root=False, use_book=False):
+    """Iterative-deepening alpha-beta with aspiration windows & optional book."""
+    start = time.monotonic()
+    if use_book and (strength is None or strength.behavior != "teacher"):
+        style = strength.behavior if strength is not None else "normal"
+        book_move, _ = book.lookup(board, rng=rng, preferred_style=style)
+        if book_move is not None:
+            if info is not None:
+                info(SearchInfo(1, 0, book_move, 1, time.monotonic() - start, (book_move,)))
+            return SearchResult(book_move, 0, 1, 1, time.monotonic() - start,
+                                (book_move,), ((0, book_move),))
+
     deadline = time.monotonic() + time_limit if time_limit is not None else None
     searcher = _Search(board, stop_event, deadline, tt)
-    start = time.monotonic()
+
+    if strength is not None:
+        max_depth = min(max_depth, strength.depth_cap)
+        if rng is None:
+            import random
+            rng = random.Random()
 
     best_move, best_score, completed = None, 0, 0
     previous_best = None
+    best_pv = ()
+    root_scores = []
     root_history = board.history_length
+    want_exact = (strength is not None) or exact_root
 
     try:
         for depth in range(1, max_depth + 1):
-            score, move = searcher.search_root(depth, previous_best)
+            if not want_exact and depth >= 4 and abs(best_score) < MATE_THRESHOLD:
+                window = 50
+                alpha, beta = best_score - window, best_score + window
+                score, move, scores = searcher.search_root(
+                    depth, previous_best, exact_scores=False, alpha=alpha, beta=beta)
+                if score <= alpha or score >= beta:
+                    score, move, scores = searcher.search_root(
+                        depth, previous_best, exact_scores=False, alpha=-INF, beta=INF)
+            else:
+                score, move, scores = searcher.search_root(
+                    depth, previous_best, exact_scores=want_exact)
 
             best_move, best_score, completed = move, score, depth
             previous_best = move
+            root_scores = scores
+            best_pv = extract_pv(board, searcher.tt, move)
 
             if info is not None:
-                info(SearchInfo(depth, score, move, searcher.nodes, time.monotonic() - start))
+                info(SearchInfo(depth, score, move, searcher.nodes,
+                                time.monotonic() - start, best_pv))
 
             if abs(score) >= MATE_THRESHOLD:
-                break  # a forced mate is already proven; deeper adds nothing
+                break
     except _SearchStopped:
-        pass  # deadline or stop flag: keep the last completed iteration
+        pass
     finally:
         board.unwind(root_history)
 
-    return SearchResult(best_move, best_score, completed, searcher.nodes, time.monotonic() - start)
+    ranked = tuple(sorted(root_scores, key=lambda item: item[0], reverse=True))
+    if strength is not None and root_scores:
+        chosen_score, chosen_move = choose_move(root_scores, strength, rng)
+        if chosen_move != best_move:
+            best_pv = (chosen_move,)
+        best_score, best_move = chosen_score, chosen_move
+
+    return SearchResult(best_move, best_score, completed, searcher.nodes,
+                        time.monotonic() - start, best_pv, ranked)

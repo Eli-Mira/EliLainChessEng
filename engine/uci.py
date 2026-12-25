@@ -11,6 +11,7 @@ Supported commands (the standard set plus debug extras):
     d (print board), perft N
 """
 
+import random
 import sys
 import threading
 
@@ -19,11 +20,12 @@ from .core import WHITE, BLACK, parse_square
 from .movegen import generate_legal_moves
 from .perft import perft
 from .search import search, score_to_uci
+from .strength import BEHAVIORS, MAX_ELO, MIN_ELO, from_elo
 from .tt import TranspositionTable
-from . import nnue
+from . import native, nnue
 
-ENGINE_NAME = "ChessCoach"
-ENGINE_VERSION = "0.1"
+ENGINE_NAME = "EliLainChessEng"
+ENGINE_VERSION = "0.3"
 ENGINE_AUTHOR = "MIRA_HUB"
 
 
@@ -53,6 +55,13 @@ class Uci:
         self.search_thread = None
         self._send_lock = threading.Lock()
         self.tt = TranspositionTable()
+        self.limit_strength = False
+        self.elo = 1500
+        self.behavior = "normal"
+        self.own_book = True
+        self.multi_pv = 1
+        self.turbo_native = True
+        self.rng = random.Random()
 
     # -- output --------------------------------------------------------
 
@@ -70,12 +79,19 @@ class Uci:
             self.search_thread = None
 
     def run(self):
+        # Chess GUIs and Windows pipes may send UTF-8 (sometimes with a BOM)
+        # while Windows defaults text stdin to cp1252.
+        if hasattr(sys.stdin, "reconfigure"):
+            try:
+                sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
         running = True
         while running:
             line = sys.stdin.readline()
             if not line:
                 break
-            tokens = line.strip().split()
+            tokens = line.lstrip("\ufeff").strip().split()
             if not tokens:
                 continue
             command = tokens[0]
@@ -88,6 +104,13 @@ class Uci:
                     self.send(f"id author {ENGINE_AUTHOR}")
                     self.send("option name Hash type spin default 16 min 1 max 512")
                     self.send("option name EvalFile type string default <empty>")
+                    self.send("option name UCI_LimitStrength type check default false")
+                    self.send(f"option name UCI_Elo type spin default 1500 min {MIN_ELO} max {MAX_ELO}")
+                    vars_str = " ".join(f"var {b}" for b in BEHAVIORS)
+                    self.send(f"option name CoachBehavior type combo default normal {vars_str}")
+                    self.send("option name OwnBook type check default true")
+                    self.send("option name MultiPV type spin default 1 min 1 max 5")
+                    self.send("option name TurboNative type check default true")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
@@ -143,8 +166,28 @@ class Uci:
         elif name == "evalfile":
             if value in ("", "<empty>"):
                 nnue.clear()
+                self.send("info string NNUE cleared (handcrafted eval active)")
             else:
-                nnue.load(value)
+                target = "weights/nnue_tiny.json" if value.lower() in ("default", "builtin") else value
+                try:
+                    net = nnue.load(target, backend="auto")
+                    self.send(f"info string loaded EvalFile {target} (backend={net.backend})")
+                except (OSError, RuntimeError, ValueError, KeyError) as error:
+                    self.send(f"info string failed to load EvalFile {target}: {error}")
+        elif name == "uci_limitstrength":
+            self.limit_strength = value.strip().lower() == "true"
+        elif name == "uci_elo":
+            self.elo = max(MIN_ELO, min(MAX_ELO, int(value)))
+        elif name == "coachbehavior":
+            b = value.strip().lower()
+            if b in BEHAVIORS:
+                self.behavior = b
+        elif name == "ownbook":
+            self.own_book = value.strip().lower() == "true"
+        elif name == "multipv":
+            self.multi_pv = max(1, min(5, int(value)))
+        elif name == "turbonative":
+            self.turbo_native = value.strip().lower() == "true"
 
     def cmd_position(self, tokens):
         self.stop_event.set()
@@ -228,21 +271,32 @@ class Uci:
         self.stop_event = threading.Event()
 
         def run():
-            result = search(
+            strength = from_elo(self.elo, self.behavior) if (self.limit_strength or self.behavior != "normal") else None
+            use_native = self.turbo_native and not nnue.is_loaded()
+            result = native.turbo_search(
                 self.board,
                 max_depth=depth,
                 time_limit=movetime,
                 stop_event=self.stop_event,
                 tt=self.tt,
+                strength=strength,
+                rng=self.rng,
+                exact_root=self.multi_pv > 1,
+                use_book=self.own_book,
+                multi_pv=self.multi_pv,
+                use_native=use_native,
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "
-                    f"time {int(i.time * 1000)} pv {i.best_move}"),
+                    f"time {int(i.time * 1000)} pv "
+                    f"{' '.join(str(m) for m in (i.pv or ((i.best_move,) if i.best_move else ())))}"),
             )
+            if self.multi_pv > 1 and result.root_scores:
+                for rank, (sc, mv) in enumerate(result.root_scores[:self.multi_pv], 1):
+                    self.send(f"info depth {result.depth} multipv {rank} score {score_to_uci(sc)} pv {mv}")
             if result.best_move is not None:
                 self.send(f"bestmove {result.best_move}")
             else:
-                # 0000 is the UCI null move, used when no move exists.
                 self.send("bestmove 0000")
 
         self.search_thread = threading.Thread(target=run, daemon=True)

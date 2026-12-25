@@ -64,7 +64,7 @@ class UciTests(unittest.TestCase):
         s = self.session
         s.send("uci")
         lines = s.read_until("uciok")
-        self.assertTrue(any(line.startswith("id name ChessCoach") for line in lines))
+        self.assertTrue(any(line.startswith("id name EliLainChessEng") for line in lines))
         s.send("isready")
         s.read_until("readyok")
 
@@ -149,6 +149,18 @@ class UciTests(unittest.TestCase):
         s.send("setoption name EvalFile value weights/nnue_tiny.json")
         s.send("isready")
         s.read_until("readyok")
+        s.send("position startpos")
+        s.send("go depth 2")
+        s.read_until("bestmove")
+
+    def test_strength_options_are_declared_and_accepted(self):
+        s = self.session
+        s.send("uci")
+        lines = s.read_until("uciok")
+        self.assertTrue(any("option name UCI_LimitStrength" in line for line in lines))
+        self.assertTrue(any("option name UCI_Elo" in line for line in lines))
+        s.send("setoption name UCI_LimitStrength value true")
+        s.send("setoption name UCI_Elo value 600")
         s.send("position startpos")
         s.send("go depth 2")
         s.read_until("bestmove")

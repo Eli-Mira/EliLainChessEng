@@ -1,142 +1,193 @@
 # EliLainChessEng
 
-A real-time desktop chess coach: a from-scratch chess engine plus a screen
-reader, a click-through overlay and a voice coach.
+A zero-dependency desktop chess engine and real-time coaching suite combining a
+clean-room **C11 bitboard core** (`elilain_core`), a readable **pure-Python 0x88
+engine**, a **player-only screen-reading live coach**, a **click-through arrow
+overlay**, and a HiDPI **Copland OS / Lain-inspired** desktop app.
 
-## Roadmap
+> **Pure standard library by default.** No `numpy`, `PIL`, `scipy`, or web
+> frameworks are required to run the engine, UCI loop, screen reader, HTTP/SVG
+> UI, or Windows single-file `.exe`.
 
-| Phase | Module | Status |
-|-------|--------|--------|
-| 1 | `engine/`: board, legal move generation, perft, alpha-beta search | done |
-| 2 | UCI loop so any GUI (Arena, Cute Chess, En Croissant) can drive the engine | done |
-| 3 | `coach/screen_reader/`: screenshot a board region, recognise pieces, emit FEN | done (pure stdlib) |
-| 4 | `coach/overlay/`: always-on-top click-through window drawing arrows | done (tkinter, Windows-first) |
-| 5 | `coach/voice/`: coaching tip + TTS | done (templates; optional LLM/TTS) |
+## Highlights
 
-The engine is deliberately dependency-free (standard library only) so every
-layer stays visible while learning. Optional extras (`mss` for capture,
-`pyttsx3` for speech, a chat model for phrasing) are imported lazily and the
-pipeline degrades gracefully without them.
+- **Fast Native Bitboard Core (`native/elilain_core.c`)**
+  - Clean-room C11 bitboard engine (PVS, aspiration windows, null-move &
+    futility pruning, LMR, killers/history, tapered MG/EG eval, TT, repetition &
+    50-move detection, `MultiPV`, opening book).
+  - Reaches **58.5M nps** on `startpos perft(5)` (`4,865,609` nodes in `83.2 ms`,
+    compiled with GCC 14.2 `-O3 -march=native -flto` on WSL2 Linux).
+  - Connects silently over persistent UCI via `engine/native.py` and falls back
+    automatically to the pure-Python 0x88 engine wherever no native binary is
+    present.
+- **HiDPI Vector SVG Desktop UI (`coach/web_server.py` + `coach/web_ui/`)**
+  - Launched in a standalone frameless Microsoft Edge/Chrome `--app=` window
+    backed by a local stdlib `ThreadingHTTPServer`.
+  - Five integrated workspaces:
+    1. **01 PLAY** — Drag-and-drop & click-to-move SVG board, captured pieces +
+       material advantage, live eval bar, Multi-PV top lines, synthesized Web
+       Audio SFX, PGN export, undo, flip, presets, Elo & behavior controls.
+    2. **02 DISCUSS** — Offline engine-grounded chess coach (material, hanging
+       pieces, endgame labels, threats, top lines) with optional
+       OpenAI-compatible LLM URL + `PING` health check.
+    3. **03 VISION** — DPI-aware Win32 GDI screen capture watching **only your
+       chosen color** (`I'M WHITE` / `I'M BLACK`), 1-click Start Position
+       calibration, blunder/inaccuracy review, hint arrows, optional Windows
+       click-through screen overlay, and optional TTS voice feedback.
+    4. **04 DRILLS** — Interactive spaced-practice puzzle mode generated from
+       your recorded mistakes (`live_journal.jsonl`), with hidden solutions,
+       `HINT ARROW`, `REVEAL ANSWER`, and `SOLVED X/Y` tracking.
+    5. **05 SYSTEM** — Engine selftest benchmark, `TurboNative`, `OwnBook`,
+       `NNUE`, wallpaper opacity slider, and voice backend test.
+  - Fallback pure-Tkinter UI remains available via `--tk`.
+- **Learning-Focused Strength Limiting (`engine/strength.py`)**
+  - Standard `UCI_LimitStrength` + `UCI_Elo` (`500`–`2800`) plus `CoachBehavior`
+    (`normal`, `teacher`, `aggressive`, `solid`, `punisher`).
+  - Lower Elo caps depth and occasionally picks plausible sub-optimal moves
+    within a bounded centipawn loss window—human-like mistakes you can learn
+    from rather than random blunders.
+- **Zero-Dependency Vision & Overlay**
+  - Pure-stdlib PNG/BMP image handling, Win32 GDI `BitBlt` screen capture with
+    per-monitor DPI awareness (`SetProcessDpiAwareness(2)`), template-based
+    piece recognition with auto theme detection, and click-through Windows
+    arrow overlay (`WS_EX_LAYERED | WS_EX_TRANSPARENT`).
+- **Tiny NNUE Pipeline (`nnue/nnue.c`, `engine/nnue.py`, `tools/train_nnue.py`)**
+  - 768 → 16 ReLU → 1 demo network (`weights/nnue_tiny.json`) with C inference
+    library (optional) and pure-Python reference fallback.
 
-## Layout
+## Project Layout
 
-```
-chess-coach/
-├── engine/
-│   ├── core.py          # board geometry (0x88), piece encoding, Move
-│   ├── attacks.py       # "is square X attacked by colour Y?"
-│   ├── board.py         # position state, FEN in/out, make/unmake, null move
-│   ├── movegen.py       # pseudo-legal generation + legality filter
-│   ├── perft.py         # move-generator oracle
-│   ├── zobrist.py       # incremental hash keys
-│   ├── tt.py            # transposition table
-│   ├── eval.py          # material + piece-square tables (NNUE when loaded)
-│   ├── nnue.py          # tiny NNUE: C inference (ctypes) + Python reference
-│   ├── search.py        # negamax PVS, quiescence, TT, null-move, LMR, ID
-│   └── uci.py           # UCI protocol loop
-├── nnue/
-│   └── nnue.c           # inference core compiled to engine/_nnue.so
-├── tools/
-│   └── train_nnue.py    # self-play data + numpy training (dev only)
-├── weights/
-│   └── nnue_tiny.json   # the trained demo net
+```text
+EliLainChessEng/
+├── assets/
+│   └── elilain.ico            # Multi-size application icon (16..256)
 ├── coach/
-│   ├── screen_reader/   # image -> FEN (PNG codec, locate, templates, recognize)
-│   ├── overlay/         # click-through arrow overlay
-│   ├── voice/           # coaching tips + TTS
-│   ├── live.py          # live loop: frames -> played move -> feedback + journal
-│   └── app.py           # one coaching cycle wired together
-├── tests/
-├── main.py
-└── README.md
+│   ├── web_ui/                # Crisp vector SVG desktop UI + assets
+│   ├── screen_reader/         # DPI-aware capture, locate, calibrate, recognize
+│   ├── overlay/               # Click-through Windows arrow overlay
+│   ├── voice/                 # Tip phrasing + Windows SAPI / pyttsx3 TTS
+│   ├── discuss.py             # Offline + optional LLM coach discussion
+│   ├── gui.py                 # Pure-Tkinter fallback GUI (--tk)
+│   ├── live.py                # Player-only live frame loop & mistake journal
+│   ├── review.py              # Mistake classification & drill generation
+│   ├── web_server.py          # Stdlib local HTTP/JSON API + app launcher
+│   └── app.py                 # Single-cycle CLI coaching helper
+├── engine/
+│   ├── core.py / board.py / attacks.py / movegen.py / perft.py
+│   ├── zobrist.py / tt.py / eval.py / book.py / search.py / strength.py
+│   ├── native.py              # Persistent UCI bridge to native C11 core
+│   ├── nnue.py                # NNUE loader (ctypes C or pure Python)
+│   └── uci.py                 # Full UCI protocol loop (UTF-8/BOM safe)
+├── native/
+│   └── elilain_core.c         # Zero-dependency C11 bitboard engine (v0.3)
+├── nnue/
+│   └── nnue.c                 # Optional C inference kernel
+├── tests/                     # 126 unit & end-to-end API tests
+├── tools/
+│   └── train_nnue.py          # Self-play trainer (requires numpy)
+├── weights/
+│   └── nnue_tiny.json         # Included demo NNUE weights
+├── build_exe.cmd              # Windows single-file PyInstaller build script
+├── launcher.py                # Smart entry point (GUI on double-click, UCI on pipe)
+└── main.py                    # CLI entry point
 ```
 
-## Run
+## Quick Start
+
+### Run from source (Python 3.10+)
 
 ```bash
-# Engine
-python3 main.py perft 4                    # move-generator oracle
-python3 main.py search 4                   # alpha-beta from the start position
-python3 main.py uci                        # talk UCI to any chess GUI
+# Launch the desktop coaching UI
+python launcher.py
 
-# Coach (screenshot -> FEN -> best move -> arrow + tip)
-python3 main.py coach --image board.png --templates pieces/ \
-                      --depth 3 --side w --castling KQkq
+# Fallback Tkinter UI
+python launcher.py --tk
 
-# Tests
-python3 -m unittest discover -s tests
-PERFT_DEEP=1 python3 -m unittest discover -s tests   # deep perft too
+# CLI commands
+python main.py perft 4
+python main.py search 5
+python main.py uci
+python main.py coach --image board.png --templates pieces/ --depth 3 --side w --castling KQkq
+python main.py calibrate --image startpos.png --fen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1" --theme default --out pieces/
+python main.py review --journal live_journal.jsonl
+python main.py drill  --journal live_journal.jsonl
 ```
 
-## Build the exe (Windows)
-
-`build_exe.cmd` packages the engine with PyInstaller into a single file,
-`dist/EliLainChessEng.exe`, and copies it to the Desktop. Updating is a
-refresh, not a re-download: `git pull` (or edit files), then run
-`build_exe.cmd` again.
-
-Launched with no arguments the exe speaks UCI (ready for Arena, Cute
-Chess, En Croissant); with arguments it behaves like `main.py`
-(`perft`, `search`, `coach`, ...).
-
-## NNUE evaluation
-
-The evaluation can be replaced by a small neural net (NNUE-style): 768
-piece-square inputs, one 16-unit ReLU hidden layer, one output. Inference
-lives in `nnue/nnue.c` (compiled to `engine/_nnue.so` with gcc on first
-use) with a pure-Python reference beside it for tests and readability.
-
-- Load it in UCI: `setoption name EvalFile value weights/nnue_tiny.json`
-- Train it yourself (needs numpy, e.g. the project `.venv`):
+### Build the Native C11 Core (Optional, Recommended)
 
 ```bash
-.venv/bin/python tools/train_nnue.py --positions 2000 --out weights/nnue_tiny.json
+# Linux / macOS / WSL2
+gcc -O3 -std=c11 -march=native -flto -Wall -Wextra -o native/elilain_core native/elilain_core.c
+
+# Windows (MinGW-w64)
+gcc -O3 -std=c11 -march=native -Wall -Wextra -o native/elilain_core.exe native/elilain_core.c
 ```
 
-Honest framing: this is the complete pipeline with a deliberately tiny
-net trained on a couple of thousand self-play positions (validation
-correlation ~0.6 with the engine's own search scores). NNUE's strength
-comes from scale -- millions of positions and a wider net -- not from
-the plumbing, which is what this demonstrates.
+`engine/native.py` automatically discovers `native/elilain_core(.exe)` beside
+the repo or executable, or via WSL2 on Windows. You can also set
+`ELILAIN_NATIVE_PATH=/path/to/elilain_core`.
 
-## Board representation
+### Build the Windows Single-File `.exe`
 
-0x88 mailbox: a 16x8 grid where only the first 8 files of each rank are
-real. Off-board detection is a single bit test (`sq & 0x88`), which keeps
-the move generator short and readable. Everything is pure Python for now;
-bitboards or a compiled hot path can replace the internals behind the same
-interface if latency ever demands it.
+```cmd
+pip install pyinstaller
+build_exe.cmd
+```
 
-## Screen reader notes
+This creates `dist\EliLainChessEng.exe` (~13.3 MB, zero `numpy`/`PIL` bundled)
+and refreshes the copy on your Desktop:
 
-- Templates are PNGs named `wP.png` ... `bK.png` (side + piece letter),
-  either transparent or on a uniform background. Any piece set works, the
-  glyph mask is resampled to a shared 12x12 occupancy grid.
-- Castling rights and en passant cannot be seen on a board image, so they
-  are parameters; the app tracks them from the move history.
-- Board orientation (white or black at the bottom) is a toggle: the
-  checkerboard is 180-degree symmetric, so it cannot be derived from
-  square colours alone.
+- **Double-clicked (interactive TTY):** Opens the desktop coaching UI.
+- **Spawned by a chess GUI (piped stdin):** Speaks silent UCI (compatible with
+  Arena, Cute Chess, En Croissant, etc.).
+- **Invoked with arguments:** Acts identically to `main.py`.
 
-### Calibrating for your GUI and themes (e.g. chess.com)
+## UCI Options
 
-Template matching is only as accurate as its templates, so calibrate once
-per theme you use, from your own screen:
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `Hash` | spin (1–512) | `16` | Transposition table size (MB) |
+| `EvalFile` | string | `<empty>` | Path to NNUE JSON weights (e.g. `weights/nnue_tiny.json`) |
+| `UCI_LimitStrength` | check | `false` | Enable human-like Elo strength limiting |
+| `UCI_Elo` | spin (500–2800) | `1500` | Target playing strength (heuristic mapping) |
+| `CoachBehavior` | combo | `normal` | `normal`, `teacher`, `aggressive`, `solid`, `punisher` |
+| `OwnBook` | check | `true` | Use built-in opening book |
+| `MultiPV` | spin (1–5) | `1` | Number of principal variations |
+| `TurboNative` | check | `true` | Delegate search to native C11 core when available |
 
-1. Open a game in the GUI with that theme, showing a known position (the
-   start position is easiest:
-   `rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1`).
-2. Screenshot the board region and save it as PNG (`shot.png`).
-3. Run `python3 main.py calibrate --image shot.png --fen "<FEN>" --theme chesscom-neo --out pieces/`
-4. Repeat for every theme or piece set you play with.
-5. `coach`, `live` and `recognize` then auto-detect which calibrated theme
-   a board is displayed in.
+## Screen Reader Calibration (`03 VISION`)
 
-Piece art belongs to its maker: keep extracted templates local and don't
-redistribute them.
+1. Open your chess site/GUI on the **starting position**.
+2. In **03 VISION**, choose `I'M WHITE` or `I'M BLACK`.
+3. Click **1. PICK REGION** and drag around the 8×8 board squares.
+4. Click **2. 1-CLICK CALIBRATE (START)**.
+5. Click **3. WATCH MY GAME** (optionally enable `Screen Overlay` or `Voice`).
 
-## Overlay notes
+> Piece templates extracted into `pieces/` belong to their respective creators
+> and are gitignored—keep them local and do not redistribute them.
 
-The tkinter overlay is click-through on Windows (`WS_EX_LAYERED |
-WS_EX_TRANSPARENT`) and draws arrows with the engine's suggestion. Without
-a display (servers, tests) a `HeadlessOverlay` records the arrows instead.
+## Tests & Verification
+
+```bash
+# Run full suite (126 tests)
+python -m unittest discover -s tests
+
+# Include deep perft tests
+PERFT_DEEP=1 python -m unittest discover -s tests
+```
+
+## Notes & Honest Bounds
+
+- **Benchmarks:** Measured locally with WSL2 GCC 14.2 (`-O3 -march=native -flto`).
+  Exact `perft` counts match known reference values (`startpos(5)=4,865,609`,
+  `kiwipete(4)=4,085,603`). On Windows without a native binary, the engine
+  falls back seamlessly to Python 0x88 search.
+- **NNUE:** `weights/nnue_tiny.json` is an educational demo net (~2k self-play
+  positions), not a Stockfish-scale neural network.
+- **Elo Limiting:** `UCI_Elo` uses a documented heuristic (`engine/strength.py`),
+  not a formally calibrated rating list.
+- **Theme:** Aesthetic inspired by retro 1998 cyberpunk OS interfaces.
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

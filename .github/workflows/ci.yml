@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Python tests (${{ matrix.os }} / ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit test suite
+        run: python -m unittest discover -s tests -v
+
+  native:
+    name: Native C11 core & NNUE library (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile C11 bitboard core with strict warnings
+        run: gcc -O3 -std=c11 -Wall -Wextra -Werror -o native/elilain_core native/elilain_core.c
+      - name: Verify exact perft(5) on start position
+        run: |
+          out=$(printf "perft 5\nquit\n" | ./native/elilain_core)
+          echo "$out"
+          echo "$out" | grep -q "4865609"
+      - name: Verify native core search smoke test
+        run: |
+          out=$(printf "uci\nisready\nposition startpos\ngo depth 7\nquit\n" | ./native/elilain_core)
+          echo "$out"
+          echo "$out" | grep -q "uciok"
+          echo "$out" | grep -q "bestmove "
+      - name: Compile NNUE inference shared library
+        run: gcc -O3 -shared -fPIC -Wall -Wextra -Werror -o engine/_nnue.so nnue/nnue.c

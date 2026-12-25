@@ -1,7 +1,37 @@
+# Byte-compiled / Python
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Packaging & build artifacts
 build/
 dist/
 *.spec
-.venv/
+*.egg-info/
+
+# Compiled native artifacts (build locally or via CI)
 engine/_nnue.so
+engine/_nnue.dll
+engine/_nnue.dylib
+native/elilain_core
+native/elilain_core.exe
+native/*.o
+*.so
+*.dll
+*.dylib
+
+# Runtime user data & local piece templates (do not redistribute)
+live_journal.jsonl
+pieces/
+*.log
+
+# IDE / OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

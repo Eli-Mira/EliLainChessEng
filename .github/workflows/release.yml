@@ -1,0 +1,84 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows executable
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install PyInstaller
+        run: pip install --upgrade pyinstaller
+      - name: Run unit tests
+        run: python -m unittest discover -s tests
+      - name: Build single-file EliLainChessEng.exe
+        run: |
+          python -m PyInstaller --noconfirm --onefile --name EliLainChessEng `
+            --icon "assets\elilain.ico" `
+            --distpath dist --workpath build --specpath . `
+            --exclude-module numpy --exclude-module PIL --exclude-module matplotlib `
+            --exclude-module scipy --exclude-module pandas `
+            --add-data "weights\nnue_tiny.json;weights" `
+            --add-data "nnue\nnue.c;nnue" `
+            --add-data "assets\elilain.ico;assets" `
+            --add-data "coach\web_ui\index.html;coach\web_ui" `
+            --add-data "coach\web_ui\bg.jpg;coach\web_ui" `
+            --add-data "coach\web_ui\icon.png;coach\web_ui" `
+            launcher.py
+      - name: Smoke test UCI binary
+        shell: pwsh
+        run: |
+          $out = "uci`nisready`nposition startpos`ngo depth 5`nquit" | .\dist\EliLainChessEng.exe
+          Write-Output $out
+          if (-not ($out -match "uciok")) { throw "Missing uciok" }
+          if (-not ($out -match "bestmove ")) { throw "Missing bestmove" }
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EliLainChessEng-windows-x64
+          path: dist/EliLainChessEng.exe
+
+  build-linux-native:
+    name: Build Linux native C11 core
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile elilain_core
+        run: gcc -O3 -std=c11 -Wall -Wextra -Werror -o native/elilain_core native/elilain_core.c
+      - name: Verify perft(5)
+        run: printf "perft 5\nquit\n" | ./native/elilain_core | grep -q "4865609"
+      - name: Package native binary
+        run: tar -czf elilain_core-linux-x64.tar.gz -C native elilain_core
+      - name: Upload Linux native artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: elilain_core-linux-x64
+          path: elilain_core-linux-x64.tar.gz
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-linux-native]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/EliLainChessEng-windows-x64/EliLainChessEng.exe
+            artifacts/elilain_core-linux-x64/elilain_core-linux-x64.tar.gz
