@@ -22,10 +22,10 @@ from .perft import perft
 from .search import search, score_to_uci
 from .strength import BEHAVIORS, MAX_ELO, MIN_ELO, from_elo
 from .tt import TranspositionTable
-from . import nnue
+from . import native, nnue
 
 ENGINE_NAME = "EliLainChessEng"
-ENGINE_VERSION = "0.2"
+ENGINE_VERSION = "0.3"
 ENGINE_AUTHOR = "MIRA_HUB"
 
 
@@ -60,6 +60,7 @@ class Uci:
         self.behavior = "normal"
         self.own_book = True
         self.multi_pv = 1
+        self.turbo_native = True
         self.rng = random.Random()
 
     # -- output --------------------------------------------------------
@@ -109,6 +110,7 @@ class Uci:
                     self.send(f"option name CoachBehavior type combo default normal {vars_str}")
                     self.send("option name OwnBook type check default true")
                     self.send("option name MultiPV type spin default 1 min 1 max 5")
+                    self.send("option name TurboNative type check default true")
                     self.send("uciok")
                 elif command == "isready":
                     self.send("readyok")
@@ -184,6 +186,8 @@ class Uci:
             self.own_book = value.strip().lower() == "true"
         elif name == "multipv":
             self.multi_pv = max(1, min(5, int(value)))
+        elif name == "turbonative":
+            self.turbo_native = value.strip().lower() == "true"
 
     def cmd_position(self, tokens):
         self.stop_event.set()
@@ -268,7 +272,8 @@ class Uci:
 
         def run():
             strength = from_elo(self.elo, self.behavior) if (self.limit_strength or self.behavior != "normal") else None
-            result = search(
+            use_native = self.turbo_native and not nnue.is_loaded()
+            result = native.turbo_search(
                 self.board,
                 max_depth=depth,
                 time_limit=movetime,
@@ -278,6 +283,8 @@ class Uci:
                 rng=self.rng,
                 exact_root=self.multi_pv > 1,
                 use_book=self.own_book,
+                multi_pv=self.multi_pv,
+                use_native=use_native,
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "

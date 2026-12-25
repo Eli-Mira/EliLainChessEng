@@ -13,12 +13,12 @@ import json
 import urllib.error
 import urllib.request
 
-from engine import book
+from engine import book, native
 from engine.attacks import is_square_attacked
 from engine.core import BLACK, BOARD_SQUARES, KING, WHITE, piece_color, square_name
 from engine.eval import material_value
 from engine.movegen import generate_legal_moves
-from engine.search import score_to_uci, search
+from engine.search import score_to_uci
 from engine.tt import TranspositionTable
 
 
@@ -48,9 +48,10 @@ def _hanging_squares(board, color):
     return hung
 
 
-def _position_facts(board, depth=3, tt=None, last_feedback=""):
+def _position_facts(board, depth=6, tt=None, last_feedback=""):
     tt = tt or TranspositionTable()
-    res = search(board, max_depth=depth, tt=tt, exact_root=True)
+    use_d = max(depth, 6) if native.is_available() else min(depth, 4)
+    res = native.turbo_search(board, max_depth=use_d, tt=tt, exact_root=True, multi_pv=3)
     side = "White" if board.side_to_move == WHITE else "Black"
     opp = "Black" if board.side_to_move == WHITE else "White"
     w_mat, b_mat = _material_balance(board)

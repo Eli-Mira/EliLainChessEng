@@ -132,6 +132,22 @@ class UpgradeTests(unittest.TestCase):
         self.assertIn("option name CoachBehavior", text)
         self.assertIn("option name OwnBook", text)
         self.assertIn("option name MultiPV", text)
+        self.assertIn("option name TurboNative", text)
+
+    def test_native_c11_turbo_bridge(self):
+        from engine import native
+        nat = native.get_native()
+        if nat is None:
+            self.skipTest("native C11 core unavailable on this host")
+        try:
+            nodes, _ms, nps = nat.perft(Board(), 4)
+            self.assertEqual(nodes, 197281)
+            self.assertGreater(nps, 5_000_000)
+            res = native.turbo_search(Board(), max_depth=7, multi_pv=3, exact_root=True)
+            self.assertIsNotNone(res.best_move)
+            self.assertGreaterEqual(len(res.root_scores), 2)
+        finally:
+            nat.close()
 
 
 if __name__ == "__main__":
