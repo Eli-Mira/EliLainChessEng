@@ -1,0 +1,665 @@
+"""Zero-dependency local HTTP/JSON server + native Edge/Chrome app launcher.
+
+Serves the crisp GPU-rendered vector SVG Lain/Wired UI (coach/web_ui/index.html)
+in a standalone frameless Microsoft Edge/Chrome ``--app=`` window while staying
+100% pure stdlib and keeping the single-file exe ~12.8 MB.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from engine import book, native, nnue
+from engine.board import Board
+from engine.core import BLACK, WHITE, square_name
+from engine.movegen import generate_legal_moves
+from engine.perft import perft
+from engine.search import MATE_THRESHOLD, score_to_uci
+from engine.strength import BEHAVIORS, ELO_PRESETS, MAX_ELO, MIN_ELO, from_elo
+from engine.tt import TranspositionTable
+from engine.uci import ENGINE_NAME, ENGINE_VERSION, parse_move
+
+from .discuss import discuss
+from .live import BLUNDER_THRESHOLD, MISTAKE_THRESHOLD
+from .overlay.overlay import select_region
+from .review import build_review, explain_mistake, summarize
+from .screen_reader.calibrate import calibrate
+from .screen_reader.capture import capture_region
+from .screen_reader.recognize import recognize
+from .screen_reader.templates import load_templates
+from .voice import tts
+
+PRESETS = {
+    "Start Position": Board.START_FEN,
+    "Endgame: KQ vs K": "4k3/8/8/8/8/8/4Q3/4K3 w - - 0 1",
+    "Endgame: KR vs K": "4k3/8/8/8/8/8/4R3/4K3 w - - 0 1",
+    "Endgame: KP vs K": "8/8/4k3/8/4P3/4K3/8/8 w - - 0 1",
+    "Endgame: Lucena Rook": "1K1k4/1P6/8/8/8/8/r7/2R5 w - - 0 1",
+    "Tactics: Kiwipete": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
+}
+
+DEFAULT_JOURNAL = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng\live_journal.jsonl")
+DEFAULT_TEMPLATES = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng\pieces")
+DEFAULT_NNUE = "weights/nnue_tiny.json"
+
+
+def _ui_html_path() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        p = Path(sys._MEIPASS) / "coach" / "web_ui" / "index.html"
+        if p.exists():
+            return p
+    return Path(__file__).resolve().parent / "web_ui" / "index.html"
+
+
+def _image_to_bmp_data_uri(image) -> str:
+    """Encode screen_reader.Image as a lossless 24-bit BMP data URI (pure stdlib)."""
+    import struct
+    w, h = image.width, image.height
+    row_pad = (4 - (w * 3) % 4) % 4
+    row_size = w * 3 + row_pad
+    img_size = row_size * h
+    header = struct.pack("<2sIHHI", b"BM", 54 + img_size, 0, 0, 54)
+    dib = struct.pack("<IIIHHIIIIII", 40, w, h, 1, 24, 0, img_size, 2835, 2835, 0, 0)
+    out = bytearray(header + dib)
+    src = image.pixels
+    stride = w * 3
+    for y in range(h - 1, -1, -1):  # bottom-up BMP
+        off = y * stride
+        row = src[off:off + stride]
+        bgr = bytearray(stride)
+        bgr[0::3] = row[2::3]
+        bgr[1::3] = row[1::3]
+        bgr[2::3] = row[0::3]
+        out.extend(bgr)
+        if row_pad:
+            out.extend(b"\x00" * row_pad)
+    return "data:image/bmp;base64," + base64.b64encode(out).decode("ascii")
+
+
+def _find_browser() -> str | None:
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    return shutil.which("msedge") or shutil.which("chrome") or shutil.which("chromium")
+
+
+class CoachState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.board = Board()
+        self.start_fen = Board.START_FEN
+        self.tt = TranspositionTable()
+        self.rng = random.Random()
+        self.history: list[str] = []
+        self.last_move: dict | None = None
+        self.arrows: list[dict] = []
+        self.mode = "white"      # white | black | analysis
+        self.behavior = "teacher"
+        self.elo = 1200
+        self.limit = True
+        self.depth = 7 if native.is_available() else 4
+        self.use_book = True
+        self.use_turbo = native.is_available()
+        self.use_nnue = False
+        self.use_voice = False
+        self.auto_hint = True
+        self.eval_cp = 0         # white POV
+        self.eval_text = "+0.0"
+        self.pv = ""
+        self.top3: list[dict] = []
+        self.feedback = "Connected to EliLainChessEng v0.3 // Teacher mode active. Make a move — every swing is scored and explained."
+        self.feedback_kind = "info"
+        self.game_over = ""
+        self.pending_best = (None, 0)
+        self.vision_region: tuple[int, int, int, int] | None = None
+        self.vision_board: Board | None = None
+        self.vision_templates = str(DEFAULT_TEMPLATES)
+        self.vision_castling = "KQkq"
+        self.vision_flipped = False
+        self.journal_path = DEFAULT_JOURNAL if DEFAULT_JOURNAL.parent.exists() else Path("live_journal.jsonl")
+        self._last_frame = None
+
+    def _use_native(self) -> bool:
+        return self.use_turbo and not self.use_nnue and native.is_available()
+
+    def _strength(self):
+        if not self.limit and self.behavior in ("normal", "punisher"):
+            return None
+        return from_elo(self.elo, self.behavior)
+
+    def _engine_turn(self) -> bool:
+        if self.mode == "analysis":
+            return False
+        return (self.mode == "white" and self.board.side_to_move == BLACK) or \
+               (self.mode == "black" and self.board.side_to_move == WHITE)
+
+    def _journal(self, entry: dict):
+        try:
+            self.journal_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.journal_path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry) + "\n")
+        except OSError:
+            pass
+
+    def _journal_count(self) -> int:
+        try:
+            if self.journal_path.exists():
+                return sum(1 for ln in self.journal_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+        except OSError:
+            pass
+        return 0
+
+    def _analyze_current(self, depth=None):
+        legal = generate_legal_moves(self.board)
+        if not legal:
+            if self.board.in_check(self.board.side_to_move):
+                w = "Black" if self.board.side_to_move == WHITE else "White"
+                self.game_over = f"Checkmate — {w} wins."
+            else:
+                self.game_over = "Stalemate — draw."
+            return
+        self.game_over = ""
+        d = depth or (min(6, self.depth) if self._use_native() else min(4, self.depth))
+        res = native.turbo_search(
+            Board(self.board.to_fen()), max_depth=d, tt=self.tt,
+            exact_root=True, multi_pv=3, use_native=self._use_native(),
+        )
+        self.pending_best = (res.best_move, res.score)
+        white_sc = res.score if self.board.side_to_move == WHITE else -res.score
+        self.eval_cp = white_sc
+        if abs(white_sc) >= MATE_THRESHOLD:
+            self.eval_text = score_to_uci(white_sc).replace("mate ", "M")
+        else:
+            self.eval_text = f"{white_sc / 100:+.1f}"
+        self.pv = " ".join(str(m) for m in res.pv) if res.pv else (str(res.best_move) if res.best_move else "")
+        self.top3 = [
+            {"move": str(mv), "score": score_to_uci(sc)}
+            for sc, mv in res.root_scores[:3]
+        ]
+
+    def snapshot(self) -> dict:
+        legal_map: dict[str, list[str]] = {}
+        for m in generate_legal_moves(self.board):
+            fs = square_name(m.from_sq)
+            ts = square_name(m.to_sq)
+            promo = m.promo.lower() if m.promo else ""
+            legal_map.setdefault(fs, []).append(ts + promo)
+        ns = nnue.status()
+        nat = native.get_native()
+        in_chk_sq = ""
+        if self.board.in_check(self.board.side_to_move):
+            in_chk_sq = square_name(self.board.king_sq[self.board.side_to_move])
+        return {
+            "engine": ENGINE_NAME,
+            "version": ENGINE_VERSION,
+            "fen": self.board.to_fen(),
+            "side": "w" if self.board.side_to_move == WHITE else "b",
+            "inCheckSq": in_chk_sq,
+            "legalMoves": legal_map,
+            "history": list(self.history),
+            "lastMove": self.last_move,
+            "arrows": list(self.arrows),
+            "opening": book.opening_name(self.board) or "",
+            "evalCp": self.eval_cp,
+            "evalText": self.eval_text,
+            "pv": self.pv,
+            "top3": self.top3,
+            "feedback": self.feedback,
+            "feedbackKind": self.feedback_kind,
+            "gameOver": self.game_over,
+            "config": {
+                "mode": self.mode,
+                "behavior": self.behavior,
+                "elo": self.elo,
+                "limit": self.limit,
+                "depth": self.depth,
+                "book": self.use_book,
+                "turbo": self.use_turbo,
+                "nnue": self.use_nnue,
+                "voice": self.use_voice,
+                "autoHint": self.auto_hint,
+            },
+            "meta": {
+                "presets": PRESETS,
+                "behaviors": list(BEHAVIORS),
+                "eloPresets": [{"label": lbl, "elo": e} for lbl, e in ELO_PRESETS],
+                "nativeAvailable": nat is not None,
+                "nativeActive": self._use_native(),
+                "nativeCmd": " ".join(nat.cmd) if nat else "",
+                "nnueLoaded": ns["loaded"],
+                "nnueBackend": ns["backend"] or "none",
+                "voiceBackend": tts.choose_backend() or "fallback",
+                "journalPath": str(self.journal_path),
+                "journalCount": self._journal_count(),
+                "visionRegion": list(self.vision_region) if self.vision_region else None,
+                "visionTemplates": self.vision_templates,
+                "visionCastling": self.vision_castling,
+                "visionFlipped": self.vision_flipped,
+                "visionFen": self.vision_board.to_fen() if self.vision_board else "",
+            },
+        }
+
+    def apply_config(self, cfg: dict):
+        if "mode" in cfg and cfg["mode"] in ("white", "black", "analysis"):
+            self.mode = cfg["mode"]
+        if "behavior" in cfg and cfg["behavior"] in BEHAVIORS:
+            self.behavior = cfg["behavior"]
+            if self.behavior == "punisher":
+                self.limit = False
+            elif "limit" not in cfg:
+                self.limit = True
+        if "elo" in cfg:
+            self.elo = max(MIN_ELO, min(MAX_ELO, int(cfg["elo"])))
+        if "limit" in cfg:
+            self.limit = bool(cfg["limit"])
+        if "depth" in cfg:
+            self.depth = max(1, min(12, int(cfg["depth"])))
+        if "book" in cfg:
+            self.use_book = bool(cfg["book"])
+        if "turbo" in cfg:
+            self.use_turbo = bool(cfg["turbo"])
+        if "voice" in cfg:
+            self.use_voice = bool(cfg["voice"])
+        if "autoHint" in cfg:
+            self.auto_hint = bool(cfg["autoHint"])
+        if "nnue" in cfg:
+            want = bool(cfg["nnue"])
+            if want and not self.use_nnue:
+                nnue.load(DEFAULT_NNUE, backend="auto")
+            elif not want and self.use_nnue:
+                nnue.clear()
+            self.use_nnue = want
+
+    def new_game(self, fen: str | None = None):
+        target = fen or Board.START_FEN
+        self.board = Board(target)
+        self.start_fen = target
+        self.tt.clear()
+        self.history.clear()
+        self.last_move = None
+        self.arrows = []
+        self.game_over = ""
+        self.feedback = f"Session initialized ({self.behavior.upper()} · {self.elo if self.limit else 'MAX'})."
+        self.feedback_kind = "info"
+        if self._engine_turn():
+            self._play_engine_move()
+        else:
+            self._analyze_current()
+
+    def _play_engine_move(self) -> str:
+        if not generate_legal_moves(self.board):
+            return ""
+        strength = self._strength()
+        eng_before = Board(self.board.to_fen())
+        res = native.turbo_search(
+            Board(self.board.to_fen()), max_depth=self.depth, tt=self.tt,
+            strength=strength, rng=self.rng, exact_root=True,
+            use_book=self.use_book, multi_pv=3, use_native=self._use_native(),
+        )
+        if res.best_move is None:
+            return ""
+        mv = res.best_move
+        self.board.make_move(mv)
+        self.history.append(str(mv))
+        self.last_move = {"from": square_name(mv.from_sq), "to": square_name(mv.to_sq)}
+        top_pair = res.root_scores[0] if res.root_scores else (res.score, mv)
+        if strength is not None and str(mv) != str(top_pair[1]):
+            eng_loss = max(0, top_pair[0] - res.score)
+            msg = explain_mistake(eng_before, mv, top_pair[1], eng_loss)
+            note = f"Engine ({strength.behavior.upper()}, {strength.elo}) slipped on purpose: {msg}"
+            if self.use_voice and strength.behavior == "teacher":
+                tts.speak(f"I played {mv}. Can you spot my mistake?", async_mode=True)
+            return note
+        tag = f"{strength.behavior.upper()}, {strength.elo}" if strength else "MAX"
+        return f"Engine ({tag}) played {mv} ({score_to_uci(res.score)}) · {res.nodes:,} nodes · {res.time * 1000:.0f} ms"
+
+    def play_move(self, uci: str):
+        mv = parse_move(self.board, uci.lower())
+        if mv is None:
+            raise ValueError(f"Illegal move: {uci}")
+        prev_board = Board(self.board.to_fen())
+        prev_fen = prev_board.to_fen()
+        prev_best, prev_score = self.pending_best
+
+        self.board.make_move(mv)
+        self.history.append(str(mv))
+        self.last_move = {"from": square_name(mv.from_sq), "to": square_name(mv.to_sq)}
+        self.arrows = []
+
+        notes = []
+        kind = "good"
+        if generate_legal_moves(self.board):
+            coach_res = native.turbo_search(
+                Board(self.board.to_fen()),
+                max_depth=min(6, self.depth) if self._use_native() else min(4, self.depth),
+                tt=self.tt, exact_root=True, multi_pv=3, use_native=self._use_native(),
+            )
+            if prev_best is not None and abs(prev_score) < MATE_THRESHOLD and abs(coach_res.score) < MATE_THRESHOLD:
+                loss = max(0, prev_score + coach_res.score)
+                if str(mv) == str(prev_best):
+                    notes.append(f"Optimal! {mv} matched the engine's top move.")
+                    kind = "good"
+                elif loss >= MISTAKE_THRESHOLD:
+                    expl = explain_mistake(prev_board, mv, prev_best, loss)
+                    kind = "bad" if loss >= BLUNDER_THRESHOLD else "warn"
+                    notes.append(("Blunder — " if kind == "bad" else "Inaccuracy — ") + expl)
+                    if self.auto_hint:
+                        self.arrows = [
+                            {"from": square_name(mv.from_sq), "to": square_name(mv.to_sq), "color": "#f87171"},
+                            {"from": square_name(prev_best.from_sq), "to": square_name(prev_best.to_sq), "color": "#4fd1c5"},
+                        ]
+                    self._journal({"fen": prev_fen, "played": str(mv), "best": str(prev_best), "loss": loss})
+                    if self.use_voice:
+                        tts.speak(expl, async_mode=True)
+                else:
+                    notes.append(f"Played {mv} (Δ {loss / 100:.1f} pawns). Best was {prev_best}.")
+                    kind = "info"
+
+        if self._engine_turn() and generate_legal_moves(self.board):
+            eng_note = self._play_engine_move()
+            if eng_note:
+                notes.append(eng_note)
+
+        self._analyze_current()
+        self.feedback = "  ".join(notes) or f"Played {mv}."
+        self.feedback_kind = kind
+
+    def hint(self):
+        self._analyze_current(depth=min(8, self.depth) if self._use_native() else min(4, self.depth))
+        best = self.pending_best[0]
+        if best is not None:
+            self.arrows = [{"from": square_name(best.from_sq), "to": square_name(best.to_sq), "color": "#4fd1c5"}]
+            self.feedback = f"Hint: {best} ({self.eval_text})  ·  PV: {self.pv}"
+            self.feedback_kind = "cyan"
+            if self.use_voice:
+                tts.speak(f"Try {best}", async_mode=True)
+
+    def undo(self):
+        steps = 2 if (self.mode != "analysis" and len(self.history) >= 2) else 1
+        for _ in range(min(steps, len(self.history))):
+            self.board.unmake_move()
+            self.history.pop()
+        self.last_move = None
+        self.arrows = []
+        self.feedback = "Move undone."
+        self.feedback_kind = "info"
+        self._analyze_current()
+
+
+def _make_handler(state: CoachState, html_bytes: bytes, stop_event: threading.Event):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def _send_json(self, obj: dict, code: int = 200):
+            data = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _read_json(self) -> dict:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+
+        def do_GET(self):
+            path = urllib.parse.urlparse(self.path).path
+            if path in ("/", "/index.html"):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(html_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(html_bytes)
+            elif path == "/api/state":
+                with state.lock:
+                    snap = state.snapshot()
+                self._send_json(snap)
+            elif path == "/api/drills":
+                entries = []
+                if state.journal_path.exists():
+                    for line in state.journal_path.read_text(encoding="utf-8").splitlines():
+                        line = line.strip()
+                        if line:
+                            try:
+                                entries.append(json.loads(line))
+                            except json.JSONDecodeError:
+                                pass
+                plan = build_review(entries)
+                summary = summarize(plan)
+                self._send_json({
+                    "summary": summary,
+                    "drills": [
+                        {
+                            "fen": e.fen,
+                            "played": e.played,
+                            "best": e.best,
+                            "loss": e.loss,
+                            "quality": e.quality,
+                            "theme": e.theme,
+                            "lesson": e.lesson,
+                        }
+                        for e in plan
+                    ],
+                })
+            else:
+                self._send_json({"error": "not found"}, 404)
+
+        def do_POST(self):
+            path = urllib.parse.urlparse(self.path).path
+            try:
+                body = self._read_json()
+                if path == "/api/new":
+                    with state.lock:
+                        state.apply_config(body)
+                        state.new_game(body.get("fen"))
+                        snap = state.snapshot()
+                    self._send_json(snap)
+                elif path == "/api/config":
+                    with state.lock:
+                        state.apply_config(body)
+                        snap = state.snapshot()
+                    self._send_json(snap)
+                elif path == "/api/move":
+                    with state.lock:
+                        state.play_move(body.get("move", ""))
+                        snap = state.snapshot()
+                    self._send_json(snap)
+                elif path == "/api/hint":
+                    with state.lock:
+                        state.hint()
+                        snap = state.snapshot()
+                    self._send_json(snap)
+                elif path == "/api/undo":
+                    with state.lock:
+                        state.undo()
+                        snap = state.snapshot()
+                    self._send_json(snap)
+                elif path == "/api/discuss":
+                    q = body.get("question", "").strip()
+                    src = body.get("source", "play")
+                    with state.lock:
+                        b = Board(state.vision_board.to_fen()) if (src == "vision" and state.vision_board) else Board(state.board.to_fen())
+                        last_fb = state.feedback
+                        d = state.depth
+                    reply, facts, mode = discuss(
+                        b, q, depth=d, tt=state.tt, last_feedback=last_fb,
+                        llm_url=body.get("llmUrl", ""),
+                        api_key=body.get("apiKey", ""),
+                        model=body.get("model", "auto"),
+                    )
+                    if body.get("speak"):
+                        tts.speak(reply, async_mode=True)
+                    self._send_json({"reply": reply, "mode": mode, "facts": facts})
+                elif path == "/api/vision/pick":
+                    region = select_region()
+                    if region:
+                        with state.lock:
+                            state.vision_region = tuple(region)
+                    self._send_json({"region": list(region) if region else None})
+                elif path == "/api/vision/snap":
+                    with state.lock:
+                        reg = body.get("region") or (list(state.vision_region) if state.vision_region else None)
+                        tpl_dir = body.get("templates") or state.vision_templates
+                        castling = body.get("castling") or state.vision_castling
+                        flipped = bool(body.get("flipped", state.vision_flipped))
+                        state.vision_templates = tpl_dir
+                        state.vision_castling = castling
+                        state.vision_flipped = flipped
+                    if not reg or len(reg) != 4:
+                        self._send_json({"error": "No board region selected yet. Click Pick Region first."}, 400)
+                        return
+                    x, y, w, h = (int(v) for v in reg)
+                    frame = capture_region(x, y, w, h)
+                    data_uri = _image_to_bmp_data_uri(frame)
+                    out = {"image": data_uri, "region": [x, y, w, h], "fen": "", "best": "", "score": "", "theme": "", "conf": None, "error": ""}
+                    with state.lock:
+                        state._last_frame = frame
+                    try:
+                        templates = load_templates(tpl_dir)
+                        rec = recognize(frame, templates, flipped=flipped, castling=castling)
+                        vb = Board(rec.fen)
+                        res = native.turbo_search(vb, max_depth=6 if state._use_native() else 3, tt=state.tt, use_native=state._use_native())
+                        confs = [c for c in getattr(rec, "confidences", []) if c is not None]
+                        with state.lock:
+                            state.vision_board = vb
+                        out.update({
+                            "fen": rec.fen,
+                            "best": str(res.best_move) if res.best_move else "",
+                            "bestFrom": square_name(res.best_move.from_sq) if res.best_move else "",
+                            "bestTo": square_name(res.best_move.to_sq) if res.best_move else "",
+                            "score": score_to_uci(res.score),
+                            "theme": getattr(rec, "theme", "") or "",
+                            "conf": (sum(confs) / len(confs)) if confs else None,
+                        })
+                    except Exception as err:
+                        out["error"] = f"Captured live frame! Calibrate a theme to decode pieces: {err}"
+                    self._send_json(out)
+                elif path == "/api/vision/calibrate":
+                    with state.lock:
+                        frame = state._last_frame
+                        reg = state.vision_region
+                        tpl_dir = body.get("templates") or state.vision_templates
+                        flipped = bool(body.get("flipped", state.vision_flipped))
+                    if frame is None and reg is not None:
+                        frame = capture_region(*reg)
+                    if frame is None:
+                        self._send_json({"error": "Snap a board region first."}, 400)
+                        return
+                    fen = (body.get("fen") or Board.START_FEN).strip()
+                    theme = (body.get("theme") or "custom").strip()
+                    saved = calibrate(frame, fen, tpl_dir, theme=theme, flipped=flipped)
+                    self._send_json({"saved": sum(saved.values()), "path": f"{tpl_dir}/{theme}"})
+                elif path == "/api/selftest":
+                    nat = native.get_native()
+                    if nat is not None:
+                        nodes, ms, nps = nat.perft(Board(), 5)
+                        res = nat.search(Board(), max_depth=8)
+                        self._send_json({
+                            "mode": "NATIVE C11 BITBOARDS",
+                            "perftDepth": 5,
+                            "perftNodes": nodes,
+                            "perftMs": round(ms, 1),
+                            "perftNps": int(nps),
+                            "searchDepth": 8,
+                            "bestMove": str(res.best_move),
+                            "score": score_to_uci(res.score),
+                            "searchNodes": res.nodes,
+                            "searchMs": round(res.time * 1000, 1),
+                            "pv": " ".join(str(m) for m in res.pv),
+                            "pass": nodes == 4865609 and res.best_move is not None,
+                        })
+                    else:
+                        t0 = time.perf_counter()
+                        nodes = perft(Board(), 3)
+                        dt = (time.perf_counter() - t0) * 1000
+                        res = native.turbo_search(Board(), max_depth=4, use_native=False)
+                        self._send_json({
+                            "mode": "PYTHON 0x88",
+                            "perftDepth": 3,
+                            "perftNodes": nodes,
+                            "perftMs": round(dt, 1),
+                            "perftNps": int(nodes / (dt / 1000)) if dt > 0 else 0,
+                            "searchDepth": 4,
+                            "bestMove": str(res.best_move),
+                            "score": score_to_uci(res.score),
+                            "searchNodes": res.nodes,
+                            "searchMs": round(res.time * 1000, 1),
+                            "pv": " ".join(str(m) for m in res.pv),
+                            "pass": nodes == 8902 and res.best_move is not None,
+                        })
+                elif path == "/api/shutdown":
+                    self._send_json({"ok": True})
+                    stop_event.set()
+                else:
+                    self._send_json({"error": "not found"}, 404)
+            except Exception as err:
+                self._send_json({"error": str(err)}, 400)
+
+    return Handler
+
+
+def start_server():
+    html_bytes = _ui_html_path().read_bytes()
+    state = CoachState()
+    stop_event = threading.Event()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state, html_bytes, stop_event))
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, f"http://127.0.0.1:{port}/", stop_event
+
+
+def run_web_ui():
+    browser = _find_browser()
+    if browser is None:
+        from .gui import run_gui
+        run_gui()
+        return
+
+    server, url, stop_event = start_server()
+    profile_dir = tempfile.mkdtemp(prefix="elilain_ui_")
+    proc = subprocess.Popen(
+        [
+            browser,
+            f"--app={url}",
+            "--window-size=1320,820",
+            "--disable-extensions",
+            "--no-first-run",
+            "--no-default-browser-check",
+            f"--user-data-dir={profile_dir}",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        while proc.poll() is None and not stop_event.is_set():
+            time.sleep(0.25)
+    finally:
+        nat = native.get_native()
+        if nat is not None:
+            nat.close()
+        server.shutdown()
+        server.server_close()
+        shutil.rmtree(profile_dir, ignore_errors=True)

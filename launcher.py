@@ -39,13 +39,21 @@ def run():
     if len(sys.argv) == 1:
         if _is_interactive():
             _hide_console()
-            from coach.gui import run_gui
-            run_gui()
+            from coach.web_server import run_web_ui
+            run_web_ui()
         else:
             uci_loop()
     else:
-        if sys.argv[1] == "gui":
+        if sys.argv[1] in ("gui", "web"):
             _hide_console()
+            from coach.web_server import run_web_ui
+            run_web_ui()
+            return
+        if sys.argv[1] == "--tk":
+            _hide_console()
+            from coach.gui import run_gui
+            run_gui()
+            return
         raise SystemExit(main(sys.argv))
 
 

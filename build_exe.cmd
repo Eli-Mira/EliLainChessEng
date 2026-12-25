@@ -11,6 +11,7 @@ if not exist "%PY%" set PY=python
   --exclude-module scipy --exclude-module pandas ^
   --add-data "weights\nnue_tiny.json;weights" ^
   --add-data "nnue\nnue.c;nnue" ^
+  --add-data "coach\web_ui\index.html;coach\web_ui" ^
   launcher.py
 if errorlevel 1 (
   echo Build failed.
