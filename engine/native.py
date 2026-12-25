@@ -32,14 +32,29 @@ def _project_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+def _to_wsl_path(p: Path) -> str | None:
+    drive = p.drive.rstrip(":").lower()
+    if not drive:
+        return None
+    rel = p.as_posix().split(":", 1)[1].lstrip("/")
+    return f"/mnt/{drive}/{rel}"
+
+
 def _find_command() -> list[str] | None:
     """Locate the native bitboard binary as a Popen argv list, or None."""
-    roots = [_project_root()]
-    # Also check canonical repo location when running the Desktop exe.
-    repo = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng")
-    if repo.exists() and repo not in roots:
-        roots.append(repo)
+    env_bin = os.environ.get("ELILAIN_NATIVE_PATH", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.exists():
+            if sys.platform == "win32" and p.suffix.lower() != ".exe":
+                if shutil.which("wsl"):
+                    wsl_path = _to_wsl_path(p)
+                    if wsl_path:
+                        return ["wsl", "-e", wsl_path]
+            elif os.access(p, os.X_OK):
+                return [str(p)]
 
+    roots = [_project_root()]
     win_name = "elilain_core.exe" if sys.platform == "win32" else "elilain_core"
     for r in roots:
         direct = r / "native" / win_name
@@ -50,10 +65,8 @@ def _find_command() -> list[str] | None:
         for r in roots:
             linux_bin = r / "native" / "elilain_core"
             if linux_bin.exists():
-                drive = r.drive.rstrip(":").lower()
-                if drive:
-                    rel = r.as_posix().split(":", 1)[1].lstrip("/")
-                    wsl_path = f"/mnt/{drive}/{rel}/native/elilain_core"
+                wsl_path = _to_wsl_path(linux_bin)
+                if wsl_path:
                     return ["wsl", "-e", wsl_path]
     return None
 

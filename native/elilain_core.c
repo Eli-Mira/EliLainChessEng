@@ -1259,7 +1259,10 @@ int main(void) {
                     opt_elo = atoi(val);
                 } else if (strcmp(name, "coachbehavior") == 0) {
                     for (char *c = val; *c; c++) *c = (char)tolower((unsigned char)*c);
-                    strncpy(opt_behavior, val, sizeof(opt_behavior) - 1);
+                    size_t blen = strlen(val);
+                    if (blen >= sizeof(opt_behavior)) blen = sizeof(opt_behavior) - 1;
+                    memcpy(opt_behavior, val, blen);
+                    opt_behavior[blen] = '\0';
                 }
             }
         } else if (strncmp(p, "position", 8) == 0) {

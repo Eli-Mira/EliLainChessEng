@@ -23,8 +23,7 @@ if errorlevel 1 (
 )
 
 set DESKTOP=%USERPROFILE%\Desktop
-if exist "D:\Desktop" set DESKTOP=D:\Desktop
-if not exist "%DESKTOP%" set DESKTOP=%USERPROFILE%\OneDrive\Desktop
+if not exist "%DESKTOP%" if exist "%USERPROFILE%\OneDrive\Desktop" set DESKTOP=%USERPROFILE%\OneDrive\Desktop
 copy /Y "dist\EliLainChessEng.exe" "%DESKTOP%\EliLainChessEng.exe" >nul
 if errorlevel 1 (
   echo Could not overwrite "%DESKTOP%\EliLainChessEng.exe" -- close any running copy first.

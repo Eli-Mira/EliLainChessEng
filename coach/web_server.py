@@ -51,8 +51,14 @@ PRESETS = {
     "Tactics: Kiwipete": "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1",
 }
 
-DEFAULT_JOURNAL = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng\live_journal.jsonl")
-DEFAULT_TEMPLATES = Path(r"D:\MIRA_HUB\03_WORK_PROJECTS\EliLainChessEng\pieces")
+def _app_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent.parent
+
+
+DEFAULT_JOURNAL = _app_dir() / "live_journal.jsonl"
+DEFAULT_TEMPLATES = _app_dir() / "pieces"
 DEFAULT_NNUE = "weights/nnue_tiny.json"
 
 
