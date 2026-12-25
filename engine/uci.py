@@ -24,8 +24,8 @@ from .strength import MAX_ELO, MIN_ELO, from_elo
 from .tt import TranspositionTable
 from . import nnue
 
-ENGINE_NAME = "ChessCoach"
-ENGINE_VERSION = "0.1"
+ENGINE_NAME = "EliLainChessEng"
+ENGINE_VERSION = "0.2"
 ENGINE_AUTHOR = "MIRA_HUB"
 
 
@@ -75,12 +75,19 @@ class Uci:
             self.search_thread = None
 
     def run(self):
+        # Chess GUIs and Windows pipes may send UTF-8 (sometimes with a BOM)
+        # while Windows defaults text stdin to cp1252.
+        if hasattr(sys.stdin, "reconfigure"):
+            try:
+                sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
         running = True
         while running:
             line = sys.stdin.readline()
             if not line:
                 break
-            tokens = line.strip().split()
+            tokens = line.lstrip("\ufeff").strip().split()
             if not tokens:
                 continue
             command = tokens[0]
@@ -150,8 +157,14 @@ class Uci:
         elif name == "evalfile":
             if value in ("", "<empty>"):
                 nnue.clear()
+                self.send("info string NNUE cleared (handcrafted eval active)")
             else:
-                nnue.load(value)
+                target = "weights/nnue_tiny.json" if value.lower() in ("default", "builtin") else value
+                try:
+                    net = nnue.load(target, backend="auto")
+                    self.send(f"info string loaded EvalFile {target} (backend={net.backend})")
+                except (OSError, RuntimeError, ValueError, KeyError) as error:
+                    self.send(f"info string failed to load EvalFile {target}: {error}")
         elif name == "uci_limitstrength":
             self.limit_strength = value.strip().lower() == "true"
         elif name == "uci_elo":
@@ -251,7 +264,8 @@ class Uci:
                 info=lambda i: self.send(
                     f"info depth {i.depth} score {score_to_uci(i.score)} "
                     f"nodes {i.nodes} nps {int(i.nodes / i.time) if i.time else 0} "
-                    f"time {int(i.time * 1000)} pv {i.best_move}"),
+                    f"time {int(i.time * 1000)} pv "
+                    f"{' '.join(str(m) for m in (i.pv or ((i.best_move,) if i.best_move else ())))}"),
             )
             if result.best_move is not None:
                 self.send(f"bestmove {result.best_move}")

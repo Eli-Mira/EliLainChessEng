@@ -5,6 +5,7 @@ Commands:
   divide <depth> [FEN]   per-root-move perft counts (debugging)
   search <depth> [FEN]   iterative-deepening alpha-beta, prints the PV line
   uci                    speak the Universal Chess Interface on stdin/stdout
+  gui                    open the interactive desktop chess coach UI
   review --journal F     classify a mistake journal into lessons
   drill  --journal F     interactive drills built from the journal
 """
@@ -19,6 +20,7 @@ from engine.search import search, score_to_uci
 
 USAGE = """\
 usage:
+  python3 main.py gui
   python3 main.py perft  <depth> [FEN]
   python3 main.py divide <depth> [FEN]
   python3 main.py search <depth> [FEN]
@@ -29,7 +31,7 @@ usage:
                        [--depth N] [--flipped] [--side w|b] [--castling KQkq] [--speak]
   python3 main.py live --region <x,y,w,h> --templates <pieces_dir>
                        [--interval SEC] [--depth N] [--flipped] [--castling KQkq]
-                       [--speak] [--journal FILE]
+                       [--overlay] [--speak] [--journal FILE]
   python3 main.py calibrate --image <board.png> --fen "<FEN>"
                        [--theme NAME] [--out pieces] [--bbox x0,y0,x1,y1] [--flipped]
 """
@@ -90,6 +92,11 @@ def main(argv):
 
     if command == "calibrate":
         return calibrate_command(argv[2:])
+
+    if command == "gui":
+        from coach.gui import run_gui
+        run_gui()
+        return 0
 
     if command == "uci":
         from engine.uci import uci_loop
@@ -165,13 +172,13 @@ def coach_command(argv):
 def live_command(argv):
     options = {
         "region": None, "templates": None, "depth": 2, "flipped": False,
-        "castling": "-", "interval": 1.0, "speak": False,
+        "castling": "-", "interval": 1.0, "speak": False, "overlay": False,
         "journal": "live_journal.jsonl",
     }
     i = 0
     while i < len(argv):
         arg = argv[i]
-        if arg in ("--flipped", "--speak"):
+        if arg in ("--flipped", "--speak", "--overlay"):
             options[arg[2:]] = True
             i += 1
         elif arg in ("--region", "--templates", "--depth", "--castling",
@@ -204,9 +211,11 @@ def live_command(argv):
         print("--region must look like x,y,width,height")
         return 1
 
+    import threading
     import time
 
     from coach.live import LiveCoach, run_live
+    from coach.overlay.overlay import Overlay
     from coach.screen_reader.capture import capture_region
     from coach.screen_reader.templates import load_templates
     from coach.voice.tts import speak
@@ -218,6 +227,11 @@ def live_command(argv):
         depth=options["depth"],
     )
 
+    overlay = None
+    if options["overlay"]:
+        overlay = Overlay((x, y, x + w, y + h), flipped=options["flipped"])
+        threading.Thread(target=overlay.run, daemon=True).start()
+
     def next_frame():
         time.sleep(options["interval"])
         return capture_region(x, y, w, h)
@@ -225,7 +239,8 @@ def live_command(argv):
     print(f"Watching {w}x{h} at ({x}, {y}) -- Ctrl+C to stop.", flush=True)
     try:
         run_live(next_frame, coach,
-                 speaker=speak if options["speak"] else None,
+                 overlay=overlay,
+                 speaker=(lambda msg: speak(msg, async_mode=True)) if options["speak"] else None,
                  on_result=lambda result: print(result.tip, flush=True))
     except KeyboardInterrupt:
         pass
@@ -233,6 +248,8 @@ def live_command(argv):
         print(error)
         return 1
     finally:
+        if overlay is not None:
+            overlay.close()
         coach.save_journal(options["journal"])
         print(f"Journal: {options['journal']} ({len(coach.journal)} mistakes)")
     return 0

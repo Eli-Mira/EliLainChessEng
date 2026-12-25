@@ -14,6 +14,7 @@ Two interchangeable backends evaluate the same weights:
 import ctypes
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 from .core import BOARD_SQUARES, WHITE
@@ -87,17 +88,42 @@ def eval_python(weights, active):
 # C backend
 # ----------------------------------------------------------------------
 
-_ROOT = Path(__file__).resolve().parent.parent
+def _resource_root():
+    """Project root on disk, or PyInstaller's unpacked _MEIPASS dir."""
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
+
+
+def resolve_resource(path):
+    """Resolve a bundled resource path (handles relative paths & frozen exe)."""
+    candidate = Path(path)
+    if candidate.is_absolute() or candidate.exists():
+        return candidate
+    bundled = _resource_root() / candidate
+    if bundled.exists():
+        return bundled
+    return candidate
+
+
+_ROOT = _resource_root()
 _SOURCE = _ROOT / "nnue" / "nnue.c"
-_LIBRARY = Path(__file__).resolve().parent / "_nnue.so"
+_LIB_NAME = "_nnue.dll" if sys.platform == "win32" else "_nnue.so"
+_LIBRARY = Path(__file__).resolve().parent / _LIB_NAME
 _lib = None
 
 
 def _build_library():
+    if not _SOURCE.exists():
+        raise RuntimeError(f"NNUE C source not found: {_SOURCE}")
+    cmd = ["gcc", "-O3", "-shared"]
+    if sys.platform != "win32":
+        cmd.append("-fPIC")
+    cmd.extend([str(_SOURCE), "-o", str(_LIBRARY)])
+    if sys.platform != "win32":
+        cmd.append("-lm")
     try:
-        subprocess.run(
-            ["gcc", "-O3", "-shared", "-fPIC", str(_SOURCE), "-o", str(_LIBRARY), "-lm"],
-            check=True, capture_output=True)
+        subprocess.run(cmd, check=True, capture_output=True)
     except (OSError, subprocess.CalledProcessError) as error:
         raise RuntimeError(
             f"could not build the NNUE C library (gcc needed): {error}") from error
@@ -107,7 +133,10 @@ def _load_library():
     global _lib
     if _lib is not None:
         return _lib
-    if not _LIBRARY.exists() or _LIBRARY.stat().st_mtime < _SOURCE.stat().st_mtime:
+    need_build = not _LIBRARY.exists()
+    if not need_build and _SOURCE.exists():
+        need_build = _LIBRARY.stat().st_mtime < _SOURCE.stat().st_mtime
+    if need_build:
         _build_library()
 
     lib = ctypes.CDLL(str(_LIBRARY))
@@ -149,11 +178,22 @@ class CBackend:
 
 
 class Net:
-    def __init__(self, weights, backend="c"):
+    def __init__(self, weights, backend="auto"):
         self.weights = weights
         self._c = None
+        self.backend = "python"
         if backend == "c":
             self._c = CBackend(weights)
+            self.backend = "c"
+        elif backend == "auto":
+            try:
+                self._c = CBackend(weights)
+                self.backend = "c"
+            except (OSError, RuntimeError):
+                # No compatible native library / gcc on this host: use the
+                # pure-Python reference instead of crashing the engine.
+                self._c = None
+                self.backend = "python"
 
     def eval(self, active):
         if self._c is not None:
@@ -171,24 +211,37 @@ class Net:
 # ----------------------------------------------------------------------
 
 _current = None
+_current_path = None
 
 
-def load(path, backend="c"):
-    global _current
+def load(path, backend="auto"):
+    global _current, _current_path
+    resolved = resolve_resource(path)
+    weights = Weights.load(resolved)
+    net = Net(weights, backend)
     clear()
-    _current = Net(Weights.load(path), backend)
+    _current = net
+    _current_path = str(resolved)
     return _current
 
 
 def clear():
-    global _current
+    global _current, _current_path
     if _current is not None:
         _current.close()
     _current = None
+    _current_path = None
 
 
 def is_loaded():
     return _current is not None
+
+
+def status():
+    """Return a short dict describing the active NNUE state."""
+    if _current is None:
+        return {"loaded": False, "backend": None, "path": None}
+    return {"loaded": True, "backend": _current.backend, "path": _current_path}
 
 
 def evaluate(board):

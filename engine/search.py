@@ -48,6 +48,7 @@ class SearchInfo(NamedTuple):
     best_move: Move | None
     nodes: int
     time: float
+    pv: tuple[Move, ...] = ()
 
 
 class SearchResult(NamedTuple):
@@ -56,6 +57,8 @@ class SearchResult(NamedTuple):
     depth: int
     nodes: int
     time: float
+    pv: tuple[Move, ...] = ()
+    root_scores: tuple[tuple[int, Move], ...] = ()
 
 
 class _SearchStopped(Exception):
@@ -325,8 +328,37 @@ class _Search:
         return best_score, best_move, scores
 
 
+def extract_pv(board, tt, root_move=None, max_len=12):
+    """Walk the transposition table from ``root_move`` to build a PV line."""
+    pv = []
+    seen = set()
+    history = board.history_length
+    try:
+        if root_move is not None:
+            if root_move not in generate_legal_moves(board):
+                return ()
+            seen.add(board.hash)
+            pv.append(root_move)
+            board.make_move(root_move)
+        while len(pv) < max_len and tt is not None:
+            key = board.hash
+            if key in seen:
+                break
+            entry = tt.probe(key)
+            if entry is None or entry.move is None:
+                break
+            if entry.move not in generate_legal_moves(board):
+                break
+            seen.add(key)
+            pv.append(entry.move)
+            board.make_move(entry.move)
+    finally:
+        board.unwind(history)
+    return tuple(pv)
+
+
 def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=None,
-           strength=None, rng=None):
+           strength=None, rng=None, exact_root=False):
     """Iterative-deepening alpha-beta.
 
     ``info`` is called after each completed depth with a SearchInfo,
@@ -347,20 +379,24 @@ def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=N
 
     best_move, best_score, completed = None, 0, 0
     previous_best = None
+    best_pv = ()
     root_scores = []
     root_history = board.history_length
+    want_exact = (strength is not None) or exact_root
 
     try:
         for depth in range(1, max_depth + 1):
             score, move, scores = searcher.search_root(
-                depth, previous_best, exact_scores=strength is not None)
+                depth, previous_best, exact_scores=want_exact)
 
             best_move, best_score, completed = move, score, depth
             previous_best = move
             root_scores = scores
+            best_pv = extract_pv(board, searcher.tt, move)
 
             if info is not None:
-                info(SearchInfo(depth, score, move, searcher.nodes, time.monotonic() - start))
+                info(SearchInfo(depth, score, move, searcher.nodes,
+                                time.monotonic() - start, best_pv))
 
             if abs(score) >= MATE_THRESHOLD:
                 break  # a forced mate is already proven; deeper adds nothing
@@ -369,8 +405,13 @@ def search(board, max_depth=4, time_limit=None, stop_event=None, info=None, tt=N
     finally:
         board.unwind(root_history)
 
+    ranked = tuple(sorted(root_scores, key=lambda item: item[0], reverse=True))
     if strength is not None and root_scores:
         # Play the chosen move, possibly a deliberate mistake.
-        best_score, best_move = choose_move(root_scores, strength, rng)
+        chosen_score, chosen_move = choose_move(root_scores, strength, rng)
+        if chosen_move != best_move:
+            best_pv = (chosen_move,)
+        best_score, best_move = chosen_score, chosen_move
 
-    return SearchResult(best_move, best_score, completed, searcher.nodes, time.monotonic() - start)
+    return SearchResult(best_move, best_score, completed, searcher.nodes,
+                        time.monotonic() - start, best_pv, ranked)

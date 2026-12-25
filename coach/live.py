@@ -24,6 +24,7 @@ from engine.movegen import generate_legal_moves
 from engine.search import MATE_THRESHOLD, search, score_to_uci
 
 from .overlay.overlay import Arrow
+from .review import explain_mistake
 from .screen_reader.recognize import recognize
 
 # Eval losses (centipawns) that turn a played move into feedback tiers.
@@ -156,7 +157,7 @@ class LiveCoach:
                 # the engine now scores from the opponent's perspective.
                 loss = max(0, prev_score + score)
 
-        tip = self._tip(played, previous_best, best, score, loss)
+        tip = self._tip(played, previous_best, best, score, loss, previous_fen)
 
         if loss is not None and loss >= MISTAKE_THRESHOLD and previous_best is not None:
             self.journal.append({
@@ -170,13 +171,15 @@ class LiveCoach:
         return FrameResult(self.board.to_fen(), played, best, score, loss, tip)
 
     @staticmethod
-    def _tip(played, previous_best, best, score, loss):
+    def _tip(played, previous_best, best, score, loss, previous_fen=None):
         if played is None:
             if best is None:
                 return "No legal moves in this position."
             return f"Position set. Best move: {best} ({score_to_uci(score)})."
         if previous_best is not None and played == previous_best:
             return f"Good move: {played} was best."
+        if loss is not None and loss >= MISTAKE_THRESHOLD and previous_best is not None and previous_fen:
+            return explain_mistake(Board(previous_fen), played, previous_best, loss)
         if loss is not None and loss >= BLUNDER_THRESHOLD:
             return f"Blunder: {played} loses {loss / 100:.1f} pawns. Better: {previous_best}."
         if loss is not None and loss >= MISTAKE_THRESHOLD:

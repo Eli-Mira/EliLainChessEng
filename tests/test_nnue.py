@@ -27,7 +27,10 @@ class NnueTests(unittest.TestCase):
 
     def test_c_matches_python_reference(self):
         weights = make_weights()
-        net = nnue.Net(weights, backend="c")
+        try:
+            net = nnue.Net(weights, backend="c")
+        except (OSError, RuntimeError) as error:
+            self.skipTest(f"native NNUE C library unavailable on this host: {error}")
         try:
             for fen in (Board.START_FEN, KIWIPETE,
                         "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1"):
@@ -35,6 +38,17 @@ class NnueTests(unittest.TestCase):
                 active = nnue.features(board)
                 self.assertAlmostEqual(net.eval(active),
                                        nnue.eval_python(weights, active), places=3)
+        finally:
+            net.close()
+
+    def test_auto_backend_falls_back_cleanly(self):
+        weights = make_weights()
+        net = nnue.Net(weights, backend="auto")
+        try:
+            self.assertIn(net.backend, ("c", "python"))
+            active = nnue.features(Board())
+            self.assertAlmostEqual(net.eval(active),
+                                   nnue.eval_python(weights, active), places=3)
         finally:
             net.close()
 
@@ -67,7 +81,7 @@ class NnueTests(unittest.TestCase):
         weights_path = Path(__file__).resolve().parent.parent / "weights" / "nnue_tiny.json"
         if not weights_path.exists():
             self.skipTest("trained weights not present")
-        nnue.load(str(weights_path), backend="c")
+        nnue.load(str(weights_path), backend="auto")
         try:
             board = Board(KIWIPETE)
             result = search(board, max_depth=2)

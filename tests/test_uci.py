@@ -64,7 +64,7 @@ class UciTests(unittest.TestCase):
         s = self.session
         s.send("uci")
         lines = s.read_until("uciok")
-        self.assertTrue(any(line.startswith("id name ChessCoach") for line in lines))
+        self.assertTrue(any(line.startswith("id name EliLainChessEng") for line in lines))
         s.send("isready")
         s.read_until("readyok")
 

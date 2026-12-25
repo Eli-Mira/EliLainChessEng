@@ -17,11 +17,14 @@ hand form ("Nf3", "e4") so drill answers stay quick to type.
 import re
 from dataclasses import dataclass
 
+from engine.attacks import is_square_attacked
 from engine.board import Board
 from engine.core import (
-    WHITE, CAPTURE, CASTLE_KINGSIDE, CASTLE_QUEENSIDE,
-    KNIGHT, BISHOP, ROOK, QUEEN, parse_square, piece_color, rank_of,
+    WHITE, BLACK, CAPTURE, CASTLE_KINGSIDE, CASTLE_QUEENSIDE,
+    PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, BOARD_SQUARES,
+    parse_square, piece_color, rank_of, square_name,
 )
+from engine.eval import material_value
 from engine.movegen import generate_legal_moves
 from engine.uci import parse_move
 
@@ -40,6 +43,8 @@ QUALITY_BLUNDER = "blunder"
 QUALITY_UNKNOWN = "unknown"
 
 # Teaching themes, checked in priority order against the engine's best move.
+THEME_FORK = "fork"
+THEME_HANGING = "hanging piece"
 THEME_CAPTURE = "missed capture"
 THEME_CHECK = "missed check"
 THEME_KING_SAFETY = "king safety"
@@ -48,12 +53,19 @@ THEME_MATERIAL = "material"
 THEME_POSITIONING = "positioning"
 
 LESSONS = {
+    THEME_FORK: "Watch for double attacks: one piece hitting two targets wins material.",
+    THEME_HANGING: "Blunder check before moving: make sure no piece is left undefended.",
     THEME_CAPTURE: "Scan for captures first: the best move wins material.",
     THEME_CHECK: "Checks force replies: the best move gives check.",
     THEME_KING_SAFETY: "Keep your king safe: the best move castles.",
     THEME_DEVELOPMENT: "Develop your pieces: the best move brings one into the game.",
     THEME_MATERIAL: "Count attackers and defenders: the best move keeps material.",
     THEME_POSITIONING: "Improve your worst-placed piece: the best move does that.",
+}
+
+_PIECE_NAMES = {
+    PAWN: "pawn", KNIGHT: "knight", BISHOP: "bishop",
+    ROOK: "rook", QUEEN: "queen", KING: "king",
 }
 
 # Short-hand drill answers: optional piece, optional 'x', destination,
@@ -94,18 +106,131 @@ def _is_development(board, move):
     return rank_of(move.from_sq) == back_rank
 
 
+def _high_value_targets(board, move, mover_color):
+    """Enemy squares attacked by the piece that just landed on move.to_sq."""
+    enemy = BLACK if mover_color == WHITE else WHITE
+    piece = board.squares[move.to_sq]
+    if piece is None:
+        return []
+    attacker_val = material_value(piece)
+    targets = []
+    # Check squares reachable by the moved piece directly (capture moves).
+    board.side_to_move = mover_color
+    try:
+        for reply in generate_legal_moves(board):
+            if reply.from_sq != move.to_sq:
+                continue
+            target = board.squares[reply.to_sq]
+            if target is None or piece_color(target) != enemy:
+                continue
+            target_val = material_value(target)
+            defended = is_square_attacked(board, reply.to_sq, enemy)
+            if target.upper() == KING or target_val > attacker_val or not defended:
+                targets.append(reply.to_sq)
+    finally:
+        board.side_to_move = enemy
+    return targets
+
+
+def _creates_fork(board, move):
+    """True if making ``move`` attacks two or more valuable/undefended enemy pieces."""
+    mover = board.side_to_move
+    board.make_move(move)
+    try:
+        targets = _high_value_targets(board, move, mover)
+        return len(targets) >= 2
+    finally:
+        board.unmake_move()
+
+
+def _leaves_piece_hanging(board, move):
+    """Square of a moved piece left attacked and undefended (or worse trade), else None."""
+    mover = board.side_to_move
+    enemy = BLACK if mover == WHITE else WHITE
+    board.make_move(move)
+    try:
+        piece = board.squares[move.to_sq]
+        if piece is None or piece.upper() == KING:
+            return None
+        attacked = is_square_attacked(board, move.to_sq, enemy)
+        if not attacked:
+            return None
+        defended = is_square_attacked(board, move.to_sq, mover)
+        if not defended:
+            return move.to_sq
+        # Check if a cheaper enemy piece attacks it.
+        my_val = material_value(piece)
+        for reply in generate_legal_moves(board):
+            if reply.to_sq == move.to_sq:
+                att = board.squares[reply.from_sq]
+                if att is not None and material_value(att) < my_val:
+                    return move.to_sq
+        return None
+    finally:
+        board.unmake_move()
+
+
+def explain_mistake(board, played, best, loss=0):
+    """Short human explanation of why ``played`` was worse than ``best``.
+
+    Works for both player mistakes and deliberate engine mistakes (when
+    strength limiting is active).
+    """
+    if played is None or best is None:
+        return ""
+    if str(played) == str(best):
+        return f"{played} was the engine's top choice."
+
+    if _creates_fork(board, best):
+        piece = board.squares[best.from_sq]
+        name = _PIECE_NAMES.get(piece.upper(), "piece") if piece else "piece"
+        return f"Missed a {name} fork with {best} ({loss / 100:.1f} pawns)."
+
+    hung = _leaves_piece_hanging(board, played)
+    if hung is not None and loss >= INACCURACY_MAX:
+        piece = board.squares[played.from_sq]
+        name = _PIECE_NAMES.get(piece.upper(), "piece") if piece else "piece"
+        return (f"{played} leaves the {name} on {square_name(hung)} vulnerable "
+                f"(-{loss / 100:.1f} pawns). Better: {best}.")
+
+    # Check if played allows an immediate opponent fork.
+    board.make_move(played)
+    opp_fork = None
+    try:
+        for reply in generate_legal_moves(board):
+            if _creates_fork(board, reply):
+                opp_fork = reply
+                break
+    finally:
+        board.unmake_move()
+    if opp_fork is not None and loss >= INACCURACY_MAX:
+        return (f"{played} allows a fork ({opp_fork}) costing ~{loss / 100:.1f} pawns. "
+                f"Better: {best}.")
+
+    theme = classify_theme(board, played, best, loss)
+    if loss >= MISTAKE_MAX:
+        return f"Blunder ({theme}): {played} loses {loss / 100:.1f} pawns. {best} -- {LESSONS[theme]}"
+    if loss >= INACCURACY_MAX:
+        return f"Inaccuracy ({theme}): {played} loses {loss / 100:.1f} pawns. {best} -- {LESSONS[theme]}"
+    return f"{played} is slightly off ({loss / 100:.1f} pawns). Prefer {best}."
+
+
 def classify_theme(board, played, best, loss=0):
     """The teaching theme of the gap between the played and best move.
 
     Priority: what the best move *does* that the played move did not --
-    capture, check, castling, development -- then a material fallback for
-    big losses, then plain positioning.
+    fork, capture, check, castling, development -- hanging piece / material
+    fallback for big losses, then plain positioning.
     """
     best_capture = _is_capture(board, best)
     played_capture = _is_capture(board, played)
     best_check = _gives_check(board, best)
     played_check = _gives_check(board, played)
 
+    if _creates_fork(board, best) and not _creates_fork(board, played):
+        return THEME_FORK
+    if _leaves_piece_hanging(board, played) is not None and loss >= INACCURACY_MAX:
+        return THEME_HANGING
     if best_capture and not played_capture:
         return THEME_CAPTURE
     if best_check and not played_check:
